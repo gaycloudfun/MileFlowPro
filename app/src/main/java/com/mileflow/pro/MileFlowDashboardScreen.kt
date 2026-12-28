@@ -10,6 +10,7 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -65,7 +66,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -106,7 +110,7 @@ fun MileFlowDashboardScreen(
     var showAutoDetectGuideDialog by remember { mutableStateOf(false) }
     var isParsingScreenshot by remember { mutableStateOf(false) }
     var parsedScreenshot by remember { mutableStateOf<ParsedScreenshotResult?>(null) }
-    var selectedTab by remember { mutableIntStateOf(0) } // 0 = Expenses, 1 = Earnings, 2 = Mileage
+    var selectedTab by remember { mutableIntStateOf(0) } // 0 = Expenses, 1 = Earnings, 2 = Mileage, 3 = Export
 
     var notificationAccessEnabled by remember {
         mutableStateOf(GigDetectionState.isNotificationAccessEnabled(context))
@@ -184,7 +188,10 @@ fun MileFlowDashboardScreen(
                     Column {
                         Text(
                             text = "MileFlow Pro",
-                            style = MaterialTheme.typography.titleLarge,
+                            style = MaterialTheme.typography.titleLarge.copy(
+                                fontSize = 26.sp,
+                                lineHeight = 32.sp
+                            ),
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
@@ -192,20 +199,6 @@ fun MileFlowDashboardScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                    }
-                },
-                actions = {
-                    TextButton(
-                        onClick = {
-                            CsvExporter.exportAndShare(
-                                context = context,
-                                expenses = state.recentExpenses,
-                                mileageLogs = state.mileageLogs,
-                                earnings = state.allEarnings
-                            )
-                        }
-                    ) {
-                        Text("Export CSV")
                     }
                 }
             )
@@ -227,38 +220,6 @@ fun MileFlowDashboardScreen(
                             prefs.edit().putBoolean(KEY_AUTO_DETECT_BANNER_DISMISSED, true).apply()
                         }
                     )
-                }
-            }
-
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Button(
-                            onClick = { showAddExpenseDialog = true },
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("+ Expense")
-                        }
-                        OutlinedButton(
-                            onClick = { showAddEarningsDialog = true },
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("+ Earnings")
-                        }
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            screenshotPickerLauncher.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                            )
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Import Trip Screenshot (OCR)")
-                    }
                 }
             }
 
@@ -317,6 +278,38 @@ fun MileFlowDashboardScreen(
             }
 
             item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Button(
+                            onClick = { showAddExpenseDialog = true },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("+ Expense")
+                        }
+                        OutlinedButton(
+                            onClick = { showAddEarningsDialog = true },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("+ Earnings")
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            screenshotPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Import Trip Screenshot (OCR)")
+                    }
+                }
+            }
+
+            item {
                 TaxComparisonCard(
                     comparison = state.taxComparison,
                     avgDollarsPerMile = state.avgDollarsPerMile,
@@ -328,23 +321,31 @@ fun MileFlowDashboardScreen(
             item {
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    maxItemsInEachRow = 2
                 ) {
-                    FilterChip(
-                        selected = selectedTab == 0,
-                        onClick = { selectedTab = 0 },
-                        label = { Text("Expenses (${state.recentExpenses.size})") }
-                    )
-                    FilterChip(
-                        selected = selectedTab == 1,
-                        onClick = { selectedTab = 1 },
-                        label = { Text("Earnings (${state.allEarnings.size})") }
-                    )
-                    FilterChip(
-                        selected = selectedTab == 2,
-                        onClick = { selectedTab = 2 },
-                        label = { Text("Mileage (${state.mileageLogs.size})") }
-                    )
+                    listOf(
+                        "Expenses (${state.recentExpenses.size})",
+                        "Earnings (${state.allEarnings.size})",
+                        "Mileage (${state.mileageLogs.size})",
+                        "Export CSV"
+                    ).forEachIndexed { index, label ->
+                        FilterChip(
+                            selected = selectedTab == index,
+                            onClick = { selectedTab = index },
+                            modifier = Modifier.weight(1f),
+                            label = {
+                                // Large counts spill into the chip's padding instead of wrapping.
+                                Text(
+                                    text = label,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    textAlign = TextAlign.Center,
+                                    overflow = TextOverflow.Visible,
+                                    softWrap = false
+                                )
+                            }
+                        )
+                    }
                 }
             }
 
@@ -379,7 +380,7 @@ fun MileFlowDashboardScreen(
                     }
                 }
 
-                else -> {
+                2 -> {
                     if (state.mileageLogs.isEmpty()) {
                         item {
                             EmptyStateCard("No GPS mileage logs saved yet. Start a Business shift to record miles.")
@@ -392,6 +393,19 @@ fun MileFlowDashboardScreen(
                             )
                         }
                     }
+                }
+
+                else -> item {
+                    ExportCsvCard(
+                        onExport = {
+                            CsvExporter.exportAndShare(
+                                context = context,
+                                expenses = state.recentExpenses,
+                                mileageLogs = state.mileageLogs,
+                                earnings = state.allEarnings
+                            )
+                        }
+                    )
                 }
             }
         }
@@ -859,26 +873,28 @@ private fun TaxComparisonCard(
 ) {
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(16.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+            Text(
+                text = "2026 IRS Deductions",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(modifier = Modifier.height(28.dp))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClickLabel = "Edit miles", onClick = onEditMileage)
             ) {
-                Column {
-                    Text(
-                        text = "2026 IRS Deduction Comparison",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Text(
-                        text = "H1: ${formatMiles(comparison.h1Miles)} mi (@$0.725) • H2: ${formatMiles(comparison.h2Miles)} mi (@$0.76)",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                TextButton(onClick = onEditMileage) {
-                    Text("Miles")
-                }
+                Text(
+                    text = "Miles",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    text = "H1: ${formatMiles(comparison.h1Miles)} mi (@$0.725)\n" +
+                        "H2: ${formatMiles(comparison.h2Miles)} mi (@$0.76)",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
             Spacer(modifier = Modifier.height(8.dp))
             MetricRow("Standard Mileage Total", currencyFormat.format(comparison.standardMethodTotal))
@@ -1050,6 +1066,25 @@ private fun MileageLogRowCard(
                 TextButton(onClick = onDelete, contentPadding = PaddingValues(0.dp)) {
                     Text("Remove", style = MaterialTheme.typography.labelSmall)
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExportCsvCard(onExport: () -> Unit) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                text = "Export your expenses, earnings, and mileage as CSV files.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Button(onClick = onExport, modifier = Modifier.fillMaxWidth()) {
+                Text("Export CSV")
             }
         }
     }
