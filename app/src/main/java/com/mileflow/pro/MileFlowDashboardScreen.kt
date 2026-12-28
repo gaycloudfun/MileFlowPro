@@ -1,0 +1,1340 @@
+package com.mileflow.pro
+
+import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.text.NumberFormat
+import java.time.Instant
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
+private val currencyFormat: NumberFormat = NumberFormat.getCurrencyInstance(Locale.US)
+private val itemDateFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM d, h:mm a")
+private const val PREFS_NAME = "mileflow_prefs"
+private const val KEY_AUTO_DETECT_BANNER_DISMISSED = "auto_detect_banner_dismissed"
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun MileFlowDashboardScreen(
+    viewModel: MileFlowViewModel,
+    sharedImageUri: Uri? = null,
+    onConsumeSharedImage: () -> Unit = {},
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val coroutineScope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+    val prefs = remember { context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
+
+    val state by viewModel.uiState.collectAsState()
+    val shiftState by ShiftTrackingState.state.collectAsState()
+    val detectionState by GigDetectionState.status.collectAsState()
+
+    var showAddExpenseDialog by remember { mutableStateOf(false) }
+    var showAddEarningsDialog by remember { mutableStateOf(false) }
+    var showEditMileageDialog by remember { mutableStateOf(false) }
+    var showAutoDetectGuideDialog by remember { mutableStateOf(false) }
+    var isParsingScreenshot by remember { mutableStateOf(false) }
+    var parsedScreenshot by remember { mutableStateOf<ParsedScreenshotResult?>(null) }
+    var selectedTab by remember { mutableIntStateOf(0) } // 0 = Expenses, 1 = Earnings, 2 = Mileage
+
+    var notificationAccessEnabled by remember {
+        mutableStateOf(GigDetectionState.isNotificationAccessEnabled(context))
+    }
+    var bannerDismissed by remember {
+        mutableStateOf(prefs.getBoolean(KEY_AUTO_DETECT_BANNER_DISMISSED, false))
+    }
+
+    // Re-check Notification Access every time the user returns from Settings.
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                notificationAccessEnabled = GigDetectionState.isNotificationAccessEnabled(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    fun startScreenshotParse(uri: Uri) {
+        if (isParsingScreenshot) return
+        isParsingScreenshot = true
+        coroutineScope.launch {
+            val result = ScreenshotOcrParser.parseUri(context, uri)
+            isParsingScreenshot = false
+            result.onSuccess { parsed ->
+                parsedScreenshot = parsed
+            }.onFailure { error ->
+                snackbarHostState.showSnackbar(
+                    message = "Could not read screenshot: ${error.localizedMessage ?: "try another image"}",
+                    duration = SnackbarDuration.Short
+                )
+            }
+        }
+    }
+
+    // Automatically parse screenshots shared via Android Share Sheet (ACTION_SEND).
+    LaunchedEffect(sharedImageUri) {
+        if (sharedImageUri != null) {
+            onConsumeSharedImage()
+            startScreenshotParse(sharedImageUri)
+        }
+    }
+
+    val screenshotPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            startScreenshotParse(uri)
+        }
+    }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        val locationGranted = results[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+            results[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+        if (locationGranted) {
+            ShiftTrackingService.start(
+                context = context,
+                mode = shiftState.mode,
+                platformTag = shiftState.platformTag
+            )
+        } else {
+            ShiftTrackingState.setStatusMessage("Location permission denied. Enable it to track GPS shifts.")
+        }
+    }
+
+    Scaffold(
+        modifier = modifier.fillMaxSize(),
+        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+        topBar = {
+            TopAppBar(
+                title = {
+                    Column {
+                        Text(
+                            text = "MileFlow Pro",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "2026 Mileage & Expense Tracker",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                },
+                actions = {
+                    TextButton(
+                        onClick = {
+                            CsvExporter.exportAndShare(
+                                context = context,
+                                expenses = state.recentExpenses,
+                                mileageLogs = state.mileageLogs,
+                                earnings = state.allEarnings
+                            )
+                        }
+                    ) {
+                        Text("Export CSV")
+                    }
+                }
+            )
+        }
+    ) { innerPadding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            if (!notificationAccessEnabled && !bannerDismissed) {
+                item {
+                    AutoDetectSetupBanner(
+                        onEnable = { showAutoDetectGuideDialog = true },
+                        onDismiss = {
+                            bannerDismissed = true
+                            prefs.edit().putBoolean(KEY_AUTO_DETECT_BANNER_DISMISSED, true).apply()
+                        }
+                    )
+                }
+            }
+
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Button(
+                            onClick = { showAddExpenseDialog = true },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("+ Expense")
+                        }
+                        OutlinedButton(
+                            onClick = { showAddEarningsDialog = true },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("+ Earnings")
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            screenshotPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Import Trip Screenshot (OCR)")
+                    }
+                }
+            }
+
+            item {
+                GpsShiftCard(
+                    shiftState = shiftState,
+                    detectionEnabled = notificationAccessEnabled,
+                    lastDetectedPlatform = detectionState.lastDetectedPlatform,
+                    onModeSelected = { ShiftTrackingState.setMode(it) },
+                    onPlatformSelected = { ShiftTrackingState.setPlatformTag(it) },
+                    onOpenAutoDetectSettings = { showAutoDetectGuideDialog = true },
+                    onStartShift = {
+                        val hasFine = ContextCompat.checkSelfPermission(
+                            context,
+                            Manifest.permission.ACCESS_FINE_LOCATION
+                        ) == PackageManager.PERMISSION_GRANTED
+                        val hasCoarse = ContextCompat.checkSelfPermission(
+                            context,
+                            Manifest.permission.ACCESS_COARSE_LOCATION
+                        ) == PackageManager.PERMISSION_GRANTED
+
+                        if (hasFine || hasCoarse) {
+                            ShiftTrackingService.start(
+                                context = context,
+                                mode = shiftState.mode,
+                                platformTag = shiftState.platformTag
+                            )
+                        } else {
+                            val permissions = buildList {
+                                add(Manifest.permission.ACCESS_FINE_LOCATION)
+                                add(Manifest.permission.ACCESS_COARSE_LOCATION)
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                    add(Manifest.permission.POST_NOTIFICATIONS)
+                                }
+                            }.toTypedArray()
+                            permissionLauncher.launch(permissions)
+                        }
+                    },
+                    onStopShift = {
+                        val wasBusinessShift = shiftState.mode == ShiftMode.BUSINESS
+                        ShiftTrackingService.stop(context)
+                        if (wasBusinessShift && !notificationAccessEnabled) {
+                            coroutineScope.launch {
+                                val result = snackbarHostState.showSnackbar(
+                                    message = "Want MileFlow Pro to spot gig shifts automatically next time?",
+                                    actionLabel = "Enable",
+                                    duration = SnackbarDuration.Long
+                                )
+                                if (result == SnackbarResult.ActionPerformed) {
+                                    showAutoDetectGuideDialog = true
+                                }
+                            }
+                        }
+                    }
+                )
+            }
+
+            item {
+                TaxComparisonCard(
+                    comparison = state.taxComparison,
+                    avgDollarsPerMile = state.avgDollarsPerMile,
+                    totalGrossEarnings = state.totalGrossEarnings,
+                    onEditMileage = { showEditMileageDialog = true }
+                )
+            }
+
+            item {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = selectedTab == 0,
+                        onClick = { selectedTab = 0 },
+                        label = { Text("Expenses (${state.recentExpenses.size})") }
+                    )
+                    FilterChip(
+                        selected = selectedTab == 1,
+                        onClick = { selectedTab = 1 },
+                        label = { Text("Earnings (${state.allEarnings.size})") }
+                    )
+                    FilterChip(
+                        selected = selectedTab == 2,
+                        onClick = { selectedTab = 2 },
+                        label = { Text("Mileage (${state.mileageLogs.size})") }
+                    )
+                }
+            }
+
+            when (selectedTab) {
+                0 -> {
+                    if (state.recentExpenses.isEmpty()) {
+                        item {
+                            EmptyStateCard("No expenses logged yet. Tap + Expense to add your first Schedule C item.")
+                        }
+                    } else {
+                        items(state.recentExpenses, key = { "exp_${it.id}" }) { expense ->
+                            ExpenseRowCard(
+                                expense = expense,
+                                onDelete = { viewModel.deleteExpense(expense) }
+                            )
+                        }
+                    }
+                }
+
+                1 -> {
+                    if (state.allEarnings.isEmpty()) {
+                        item {
+                            EmptyStateCard("No earnings logged yet. Tap + Earnings or Import Trip Screenshot.")
+                        }
+                    } else {
+                        items(state.allEarnings, key = { "earn_${it.id}" }) { earning ->
+                            EarningsRowCard(
+                                earnings = earning,
+                                onDelete = { viewModel.deleteEarnings(earning) }
+                            )
+                        }
+                    }
+                }
+
+                else -> {
+                    if (state.mileageLogs.isEmpty()) {
+                        item {
+                            EmptyStateCard("No GPS mileage logs saved yet. Start a Business shift to record miles.")
+                        }
+                    } else {
+                        items(state.mileageLogs, key = { "mi_${it.id}" }) { log ->
+                            MileageLogRowCard(
+                                log = log,
+                                onDelete = { viewModel.deleteMileageLog(log) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (isParsingScreenshot) {
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text("Reading Screenshot") },
+            text = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+                    Text("Running on-device OCR…")
+                }
+            },
+            confirmButton = {}
+        )
+    }
+
+    parsedScreenshot?.let { parsed ->
+        ScreenshotImportDialog(
+            parsed = parsed,
+            onDismiss = { parsedScreenshot = null },
+            onConfirm = { grossAmount, miles, platform, notes ->
+                viewModel.logEarnings(
+                    grossAmount = grossAmount,
+                    platformTag = platform,
+                    notes = notes
+                )
+                if (miles != null && miles > 0.0) {
+                    viewModel.logMileage(
+                        miles = miles,
+                        platformTag = platform,
+                        notes = notes ?: "Imported from screenshot"
+                    )
+                }
+                parsedScreenshot = null
+                coroutineScope.launch {
+                    val msg = if (miles != null && miles > 0.0) {
+                        "Saved ${currencyFormat.format(grossAmount)} and ${String.format(Locale.US, "%.2f", miles)} mi"
+                    } else {
+                        "Saved ${currencyFormat.format(grossAmount)} earnings"
+                    }
+                    snackbarHostState.showSnackbar(message = msg)
+                }
+            }
+        )
+    }
+
+    if (showAutoDetectGuideDialog) {
+        AutoDetectGuideDialog(
+            isCurrentlyEnabled = notificationAccessEnabled,
+            onDismiss = { showAutoDetectGuideDialog = false },
+            onOpenSettings = {
+                showAutoDetectGuideDialog = false
+                context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+            }
+        )
+    }
+
+    if (showAddExpenseDialog) {
+        AddExpenseDialog(
+            onDismiss = { showAddExpenseDialog = false },
+            onSave = { amount, category, bucket, vendor, platform, receiptUri ->
+                viewModel.logExpense(amount, category, bucket, vendor, platform, receiptUri)
+                showAddExpenseDialog = false
+            }
+        )
+    }
+
+    if (showAddEarningsDialog) {
+        AddEarningsDialog(
+            onDismiss = { showAddEarningsDialog = false },
+            onSave = { amount, platform, notes ->
+                viewModel.logEarnings(amount, platform, notes)
+                showAddEarningsDialog = false
+            }
+        )
+    }
+
+    if (showEditMileageDialog) {
+        EditMileageDialog(
+            currentH1 = state.h1Miles,
+            currentH2 = state.h2Miles,
+            onDismiss = { showEditMileageDialog = false },
+            onSave = { h1, h2 ->
+                viewModel.updateMileage(h1, h2)
+                showEditMileageDialog = false
+            }
+        )
+    }
+}
+
+@Composable
+private fun AutoDetectSetupBanner(
+    onEnable: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.secondaryContainer
+        )
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Text(
+                text = "Auto-detect gig shifts is off",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = "Turn on Notification Access so MileFlow Pro spots Uber, Lyft, and DoorDash automatically — no need to remember before every drive.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSecondaryContainer
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                TextButton(onClick = onDismiss) {
+                    Text("Not now")
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Button(onClick = onEnable) {
+                    Text("Enable")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AutoDetectGuideDialog(
+    isCurrentlyEnabled: Boolean,
+    onDismiss: () -> Unit,
+    onOpenSettings: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (isCurrentlyEnabled) "Gig Auto-Detect Settings" else "Enable Gig Auto-Detect") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "1. On the next screen, find and turn on \"MileFlow Pro Gig Detector\".",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Text(
+                    text = "2. Return here — the status updates automatically.",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Text(
+                    text = "Tip: If Android grays out the toggle for a sideloaded build, open App Info → ⋮ menu → Allow restricted settings first.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        confirmButton = {
+            Button(onClick = onOpenSettings) {
+                Text("Open Settings")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ScreenshotImportDialog(
+    parsed: ParsedScreenshotResult,
+    onDismiss: () -> Unit,
+    onConfirm: (grossAmount: Double, miles: Double?, platform: PlatformTag, notes: String?) -> Unit
+) {
+    var grossText by remember(parsed) {
+        mutableStateOf(parsed.grossAmount?.let { String.format(Locale.US, "%.2f", it) }.orEmpty())
+    }
+    var milesText by remember(parsed) {
+        mutableStateOf(parsed.miles?.let { String.format(Locale.US, "%.2f", it) }.orEmpty())
+    }
+    var includeMiles by remember(parsed) {
+        mutableStateOf(parsed.miles != null && parsed.miles > 0.0)
+    }
+    var selectedPlatform by remember(parsed) { mutableStateOf(parsed.platformTag) }
+    var notes by remember(parsed) { mutableStateOf(parsed.notes.orEmpty()) }
+    var showRawText by remember { mutableStateOf(false) }
+
+    val parsedGross = grossText.toDoubleOrNull()
+    val parsedMiles = milesText.toDoubleOrNull()
+    val canSave = parsedGross != null && parsedGross > 0.0
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Confirm Imported Screenshot") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Review extracted values before saving to MileFlow Pro.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = grossText,
+                    onValueChange = { grossText = it },
+                    label = { Text("Gross Earnings ($)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(
+                        checked = includeMiles,
+                        onCheckedChange = { includeMiles = it }
+                    )
+                    Text("Also log trip miles", style = MaterialTheme.typography.bodySmall)
+                }
+                if (includeMiles) {
+                    OutlinedTextField(
+                        value = milesText,
+                        onValueChange = { milesText = it },
+                        label = { Text("Miles (mi)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                OutlinedTextField(
+                    value = notes,
+                    onValueChange = { notes = it },
+                    label = { Text("Notes") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text("Platform", style = MaterialTheme.typography.labelMedium)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    PlatformTag.entries.forEach { platform ->
+                        FilterChip(
+                            selected = selectedPlatform == platform,
+                            onClick = { selectedPlatform = platform },
+                            label = { Text(platform.displayName, style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
+                TextButton(
+                    onClick = { showRawText = !showRawText },
+                    contentPadding = PaddingValues(0.dp)
+                ) {
+                    Text(if (showRawText) "Hide raw OCR text" else "Show raw OCR text")
+                }
+                if (showRawText) {
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = parsed.rawText.ifBlank { "(No text detected)" },
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.padding(8.dp)
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    if (parsedGross != null) {
+                        val milesToSave = if (includeMiles) parsedMiles?.takeIf { it > 0.0 } else null
+                        onConfirm(
+                            parsedGross,
+                            milesToSave,
+                            selectedPlatform,
+                            notes.trim().takeIf { it.isNotEmpty() }
+                        )
+                    }
+                },
+                enabled = canSave
+            ) {
+                Text("Save")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun GpsShiftCard(
+    shiftState: ShiftSessionState,
+    detectionEnabled: Boolean,
+    lastDetectedPlatform: PlatformTag?,
+    onModeSelected: (ShiftMode) -> Unit,
+    onPlatformSelected: (PlatformTag) -> Unit,
+    onOpenAutoDetectSettings: () -> Unit,
+    onStartShift: () -> Unit,
+    onStopShift: () -> Unit
+) {
+    var elapsedSeconds by remember(shiftState.isTracking, shiftState.startedAtMillis) {
+        mutableLongStateOf(0L)
+    }
+
+    LaunchedEffect(shiftState.isTracking, shiftState.startedAtMillis) {
+        val startedAt = shiftState.startedAtMillis
+        while (shiftState.isTracking && startedAt != null) {
+            elapsedSeconds = ((System.currentTimeMillis() - startedAt) / 1000L).coerceAtLeast(0L)
+            delay(1_000L)
+        }
+    }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = if (shiftState.isTracking && shiftState.mode == ShiftMode.BUSINESS) {
+                MaterialTheme.colorScheme.primaryContainer
+            } else {
+                MaterialTheme.colorScheme.surfaceVariant
+            }
+        )
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text(
+                        text = "GPS Shift Tracker",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = if (shiftState.isTracking) {
+                            "Live • ${shiftState.mode.displayName} • ${formatElapsedTime(elapsedSeconds)}"
+                        } else {
+                            "Ready"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Text(
+                    text = String.format(Locale.US, "%.2f mi", shiftState.accumulatedMiles),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ShiftMode.entries.forEach { mode ->
+                    FilterChip(
+                        selected = shiftState.mode == mode,
+                        onClick = { if (!shiftState.isTracking) onModeSelected(mode) },
+                        enabled = !shiftState.isTracking || shiftState.mode == mode,
+                        label = { Text(mode.displayName) }
+                    )
+                }
+            }
+
+            if (shiftState.mode == ShiftMode.BUSINESS) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(top = 4.dp)
+                ) {
+                    PlatformTag.entries.forEach { platform ->
+                        FilterChip(
+                            selected = shiftState.platformTag == platform,
+                            onClick = { if (!shiftState.isTracking) onPlatformSelected(platform) },
+                            enabled = !shiftState.isTracking || shiftState.platformTag == platform,
+                            label = { Text(platform.displayName, style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val autoDetectLabel = when {
+                    !detectionEnabled -> "Gig auto-detect: Off"
+                    lastDetectedPlatform != null -> "Auto-detected: ${lastDetectedPlatform.displayName}"
+                    else -> "Gig auto-detect: Listening"
+                }
+                Text(
+                    text = autoDetectLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                TextButton(
+                    onClick = onOpenAutoDetectSettings,
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+                ) {
+                    Text(
+                        text = if (detectionEnabled) "Settings" else "Enable",
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                }
+            }
+
+            shiftState.statusMessage?.let { message ->
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = message,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            if (shiftState.isTracking) {
+                Button(
+                    onClick = onStopShift,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error
+                    )
+                ) {
+                    Text(
+                        if (shiftState.mode == ShiftMode.BUSINESS) "Stop & Save Business Shift"
+                        else "Stop Personal Shift"
+                    )
+                }
+            } else {
+                Button(
+                    onClick = onStartShift,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Start ${shiftState.mode.displayName} Shift")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TaxComparisonCard(
+    comparison: TaxEngine.TaxComparisonResult,
+    avgDollarsPerMile: Double?,
+    totalGrossEarnings: Double,
+    onEditMileage: () -> Unit
+) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text(
+                        text = "2026 IRS Deduction Comparison",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "H1: ${formatMiles(comparison.h1Miles)} mi (@$0.725) • H2: ${formatMiles(comparison.h2Miles)} mi (@$0.76)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                TextButton(onClick = onEditMileage) {
+                    Text("Miles")
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            MetricRow("Standard Mileage Total", currencyFormat.format(comparison.standardMethodTotal))
+            MetricRow("Actual Expenses Total", currencyFormat.format(comparison.actualMethodTotal))
+            MetricRow(
+                "Standalone + Tolls/Parking",
+                currencyFormat.format(comparison.standaloneDeductible + comparison.tollsAndParking)
+            )
+            MetricRow(
+                "Avg Earnings / Mile (${currencyFormat.format(totalGrossEarnings)} gross)",
+                avgDollarsPerMile?.let { String.format(Locale.US, "$%.2f/mi", it) } ?: "—"
+            )
+            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+            val recommendedLabel = when (comparison.recommendedMethod) {
+                TaxEngine.DeductionMethod.STANDARD_MILEAGE -> "Standard Mileage"
+                TaxEngine.DeductionMethod.ACTUAL_EXPENSES -> "Actual Expenses"
+            }
+            MetricRow(
+                label = "Best: $recommendedLabel",
+                value = "+${currencyFormat.format(comparison.advantageAmount)}",
+                emphasize = true
+            )
+        }
+    }
+}
+
+@Composable
+private fun ExpenseRowCard(
+    expense: ExpenseEntity,
+    onDelete: () -> Unit
+) {
+    val dateLabel = Instant.ofEpochMilli(expense.timestamp)
+        .atZone(BenefitWeekHelper.CALIFORNIA_ZONE)
+        .format(itemDateFormatter)
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "${expense.vendor} • ${expense.category}",
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium
+                )
+                Text(
+                    text = "${expense.platformTag.displayName} • ${expense.irsBucket.name.replace('_', ' ')}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                val metaText = if (!expense.receiptUri.isNullOrBlank()) {
+                    "$dateLabel • Receipt attached"
+                } else {
+                    dateLabel
+                }
+                Text(
+                    text = metaText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    text = currencyFormat.format(expense.amount),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+                TextButton(onClick = onDelete, contentPadding = PaddingValues(0.dp)) {
+                    Text("Remove", style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EarningsRowCard(
+    earnings: EarningsEntity,
+    onDelete: () -> Unit
+) {
+    val dateLabel = Instant.ofEpochMilli(earnings.tripCompletionTimestamp)
+        .atZone(BenefitWeekHelper.CALIFORNIA_ZONE)
+        .format(itemDateFormatter)
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = earnings.platformTag.displayName,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium
+                )
+                Text(
+                    text = earnings.notes ?: "Gross trip earnings",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = dateLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    text = currencyFormat.format(earnings.grossAmount),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+                TextButton(onClick = onDelete, contentPadding = PaddingValues(0.dp)) {
+                    Text("Remove", style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MileageLogRowCard(
+    log: MileageLogEntity,
+    onDelete: () -> Unit
+) {
+    val dateLabel = Instant.ofEpochMilli(log.timestamp)
+        .atZone(BenefitWeekHelper.CALIFORNIA_ZONE)
+        .format(itemDateFormatter)
+    val periodLabel = when (log.period) {
+        MileagePeriod.H1_2026 -> "H1 2026 ($0.725/mi)"
+        MileagePeriod.H2_2026 -> "H2 2026 ($0.76/mi)"
+    }
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = log.platformTag.displayName,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium
+                )
+                Text(
+                    text = "${log.notes ?: "Business trip"} • $periodLabel",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = dateLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    text = String.format(Locale.US, "%.2f mi", log.miles),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+                TextButton(onClick = onDelete, contentPadding = PaddingValues(0.dp)) {
+                    Text("Remove", style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EmptyStateCard(message: String) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Text(
+            text = message,
+            modifier = Modifier.padding(16.dp),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+@Composable
+private fun MetricRow(
+    label: String,
+    value: String,
+    emphasize: Boolean = false
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp),
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = label,
+            style = if (emphasize) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodySmall,
+            fontWeight = if (emphasize) FontWeight.SemiBold else FontWeight.Normal
+        )
+        Text(
+            text = value,
+            style = if (emphasize) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyMedium,
+            fontWeight = if (emphasize) FontWeight.Bold else FontWeight.Medium
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AddExpenseDialog(
+    onDismiss: () -> Unit,
+    onSave: (Double, String, IrsBucket, String, PlatformTag, String?) -> Unit
+) {
+    var amountText by remember { mutableStateOf("") }
+    var vendor by remember { mutableStateOf("") }
+    var category by remember { mutableStateOf("") }
+    var selectedBucket by remember { mutableStateOf(IrsBucket.STANDALONE_DEDUCTIBLE) }
+    var selectedPlatform by remember { mutableStateOf(PlatformTag.SHARED) }
+    var receiptUri by remember { mutableStateOf<String?>(null) }
+
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        receiptUri = uri?.toString()
+    }
+
+    val parsedAmount = amountText.toDoubleOrNull()
+    val canSave = parsedAmount != null && parsedAmount > 0.0
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Log Expense") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = amountText,
+                    onValueChange = { amountText = it },
+                    label = { Text("Amount ($)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = vendor,
+                    onValueChange = { vendor = it },
+                    label = { Text("Vendor") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = category,
+                    onValueChange = { category = it },
+                    label = { Text("Category (e.g., Toll, Charging, Phone)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedButton(
+                    onClick = {
+                        photoPickerLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(if (receiptUri != null) "Receipt Attached (Change)" else "Attach Receipt Photo")
+                }
+                Text("IRS Bucket", style = MaterialTheme.typography.labelMedium)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    IrsBucket.entries.forEach { bucket ->
+                        FilterChip(
+                            selected = selectedBucket == bucket,
+                            onClick = { selectedBucket = bucket },
+                            label = {
+                                Text(
+                                    when (bucket) {
+                                        IrsBucket.STANDALONE_DEDUCTIBLE -> "Standalone"
+                                        IrsBucket.TOLLS_AND_PARKING -> "Tolls/Parking"
+                                        IrsBucket.VEHICLE_OPERATING_ACTUAL -> "Vehicle Actual"
+                                    }
+                                )
+                            }
+                        )
+                    }
+                }
+                Text("Platform", style = MaterialTheme.typography.labelMedium)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    PlatformTag.entries.forEach { platform ->
+                        FilterChip(
+                            selected = selectedPlatform == platform,
+                            onClick = { selectedPlatform = platform },
+                            label = { Text(platform.displayName) }
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    if (parsedAmount != null) {
+                        onSave(parsedAmount, category, selectedBucket, vendor, selectedPlatform, receiptUri)
+                    }
+                },
+                enabled = canSave
+            ) {
+                Text("Save")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AddEarningsDialog(
+    onDismiss: () -> Unit,
+    onSave: (Double, PlatformTag, String?) -> Unit
+) {
+    var grossText by remember { mutableStateOf("") }
+    var notes by remember { mutableStateOf("") }
+    var selectedPlatform by remember { mutableStateOf(PlatformTag.UBER_RIDES) }
+
+    val parsedGross = grossText.toDoubleOrNull()
+    val canSave = parsedGross != null && parsedGross > 0.0
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Log Gross Earnings") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Gross platform earnings are stored separately from expenses.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = grossText,
+                    onValueChange = { grossText = it },
+                    label = { Text("Gross Amount ($)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = notes,
+                    onValueChange = { notes = it },
+                    label = { Text("Notes (optional)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text("Platform", style = MaterialTheme.typography.labelMedium)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    PlatformTag.entries.forEach { platform ->
+                        FilterChip(
+                            selected = selectedPlatform == platform,
+                            onClick = { selectedPlatform = platform },
+                            label = { Text(platform.displayName) }
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    if (parsedGross != null) {
+                        onSave(parsedGross, selectedPlatform, notes)
+                    }
+                },
+                enabled = canSave
+            ) {
+                Text("Save")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+
+@Composable
+private fun EditMileageDialog(
+    currentH1: Double,
+    currentH2: Double,
+    onDismiss: () -> Unit,
+    onSave: (Double, Double) -> Unit
+) {
+    var h1Text by remember { mutableStateOf(if (currentH1 > 0.0) currentH1.toString() else "") }
+    var h2Text by remember { mutableStateOf(if (currentH2 > 0.0) currentH2.toString() else "") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("2026 Business Mileage") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = h1Text,
+                    onValueChange = { h1Text = it },
+                    label = { Text("Jan 1 – Jun 30 miles ($0.725/mi)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = h2Text,
+                    onValueChange = { h2Text = it },
+                    label = { Text("Jul 1 – Dec 31 miles ($0.76/mi)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onSave(
+                        h1Text.toDoubleOrNull() ?: 0.0,
+                        h2Text.toDoubleOrNull() ?: 0.0
+                    )
+                }
+            ) {
+                Text("Update")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+
+private fun formatMiles(miles: Double): String {
+    return String.format(Locale.US, "%.1f", miles)
+}
+
+private fun formatElapsedTime(totalSeconds: Long): String {
+    val hours = totalSeconds / 3600L
+    val minutes = (totalSeconds % 3600L) / 60L
+    val seconds = totalSeconds % 60L
+    return if (hours > 0L) {
+        String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
+    } else {
+        String.format(Locale.US, "%02d:%02d", minutes, seconds)
+    }
+}
