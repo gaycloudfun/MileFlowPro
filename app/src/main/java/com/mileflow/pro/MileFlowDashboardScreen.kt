@@ -594,9 +594,8 @@ private fun ScreenshotImportDialog(
     var milesText by remember(parsed) {
         mutableStateOf(parsed.miles?.let { String.format(Locale.US, "%.2f", it) }.orEmpty())
     }
-    var includeMiles by remember(parsed) {
-        mutableStateOf(parsed.miles != null && parsed.miles > 0.0)
-    }
+    // Off by default: a running GPS shift already counts these miles.
+    var includeMiles by remember(parsed) { mutableStateOf(false) }
     var selectedPlatform by remember(parsed) { mutableStateOf(parsed.platformTag) }
     var notes by remember(parsed) { mutableStateOf(parsed.notes.orEmpty()) }
     var showRawText by remember { mutableStateOf(false) }
@@ -631,7 +630,7 @@ private fun ScreenshotImportDialog(
                         checked = includeMiles,
                         onCheckedChange = { includeMiles = it }
                     )
-                    Text("Also log trip miles", style = MaterialTheme.typography.bodySmall)
+                    Text("Also log trip miles (only if GPS shift was off)", style = MaterialTheme.typography.bodySmall)
                 }
                 if (includeMiles) {
                     OutlinedTextField(
