@@ -12,6 +12,9 @@ import kotlinx.coroutines.launch
 data class MileFlowUiState(
     val h1Miles: Double = 0.0,
     val h2Miles: Double = 0.0,
+    /** The hand-entered part of [h1Miles] and [h2Miles]; the rest comes from mileage logs. */
+    val manualH1Miles: Double = 0.0,
+    val manualH2Miles: Double = 0.0,
     val totalGrossEarnings: Double = 0.0,
     val avgDollarsPerMile: Double? = null,
     val taxComparison: TaxEngine.TaxComparisonResult =
@@ -25,6 +28,49 @@ data class MileFlowUiState(
     val mileageLogs: List<MileageLogEntity> = emptyList()
 )
 
+internal fun buildUiState(
+    expenses: List<ExpenseEntity>,
+    earnings: List<EarningsEntity>,
+    mileageLogs: List<MileageLogEntity>,
+    settings: AppSettingsEntity,
+    nowMillis: Long
+): MileFlowUiState {
+    val loggedH1 = mileageLogs.filter { it.period == MileagePeriod.H1_2026 }.sumOf { it.miles }
+    val loggedH2 = mileageLogs.filter { it.period == MileagePeriod.H2_2026 }.sumOf { it.miles }
+    val totalH1 = settings.manualH1Miles + loggedH1
+    val totalH2 = settings.manualH2Miles + loggedH2
+    val totalMiles = totalH1 + totalH2
+    val totalGross = earnings
+        .filter { TaxEngine.isIn2026(it.tripCompletionTimestamp) }
+        .sumOf { it.grossAmount }
+    val dollarsPerMile = if (totalMiles > 0.0) totalGross / totalMiles else null
+    val benefitWeek = BenefitWeekHelper.getBenefitWeek(nowMillis)
+    val eddEstimate = EddCalculator.estimateForBenefitWeek(
+        benefitWeekStart = benefitWeek.startDateIso,
+        earnings = earnings,
+        weeklyBenefitAmount = settings.weeklyBenefitAmount
+    )
+
+    return MileFlowUiState(
+        h1Miles = totalH1,
+        h2Miles = totalH2,
+        manualH1Miles = settings.manualH1Miles,
+        manualH2Miles = settings.manualH2Miles,
+        totalGrossEarnings = totalGross,
+        avgDollarsPerMile = dollarsPerMile,
+        taxComparison = TaxEngine.compareMethods(
+            h1Miles = totalH1,
+            h2Miles = totalH2,
+            expenses = expenses.filter { TaxEngine.isIn2026(it.timestamp) }
+        ),
+        currentBenefitWeek = benefitWeek,
+        currentWeekEddEstimate = eddEstimate,
+        recentExpenses = expenses,
+        allEarnings = earnings,
+        mileageLogs = mileageLogs
+    )
+}
+
 class MileFlowViewModel(
     private val repository: MileFlowRepository
 ) : ViewModel() {
@@ -35,35 +81,7 @@ class MileFlowViewModel(
         repository.allMileageLogs,
         repository.settings
     ) { expenses, earnings, mileageLogs, settings ->
-        val loggedH1 = mileageLogs.filter { it.period == MileagePeriod.H1_2026 }.sumOf { it.miles }
-        val loggedH2 = mileageLogs.filter { it.period == MileagePeriod.H2_2026 }.sumOf { it.miles }
-        val totalH1 = settings.manualH1Miles + loggedH1
-        val totalH2 = settings.manualH2Miles + loggedH2
-        val totalMiles = totalH1 + totalH2
-        val totalGross = earnings.sumOf { it.grossAmount }
-        val dollarsPerMile = if (totalMiles > 0.0) totalGross / totalMiles else null
-        val benefitWeek = BenefitWeekHelper.getBenefitWeek(System.currentTimeMillis())
-        val eddEstimate = EddCalculator.estimateForBenefitWeek(
-            benefitWeekStart = benefitWeek.startDateIso,
-            earnings = earnings
-        )
-
-        MileFlowUiState(
-            h1Miles = totalH1,
-            h2Miles = totalH2,
-            totalGrossEarnings = totalGross,
-            avgDollarsPerMile = dollarsPerMile,
-            taxComparison = TaxEngine.compareMethods(
-                h1Miles = totalH1,
-                h2Miles = totalH2,
-                expenses = expenses
-            ),
-            currentBenefitWeek = benefitWeek,
-            currentWeekEddEstimate = eddEstimate,
-            recentExpenses = expenses,
-            allEarnings = earnings,
-            mileageLogs = mileageLogs
-        )
+        buildUiState(expenses, earnings, mileageLogs, settings, System.currentTimeMillis())
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
@@ -76,24 +94,34 @@ class MileFlowViewModel(
         }
     }
 
+    fun updateWeeklyBenefitAmount(amount: Double) {
+        viewModelScope.launch {
+            repository.saveWeeklyBenefitAmount(amount)
+        }
+    }
+
     fun logExpense(
         amount: Double,
         category: String,
         irsBucket: IrsBucket,
         vendor: String,
         platformTag: PlatformTag,
-        receiptUri: String? = null
+        timestampMillis: Long,
+        receiptUri: String? = null,
+        onReceiptFailed: () -> Unit = {}
     ) {
         if (amount <= 0.0) return
         viewModelScope.launch {
-            repository.addExpense(
+            val receiptSaved = repository.addExpense(
                 amount = amount,
                 category = category,
                 irsBucket = irsBucket,
                 vendor = vendor,
                 platformTag = platformTag,
+                timestampMillis = timestampMillis,
                 receiptUri = receiptUri
             )
+            if (!receiptSaved) onReceiptFailed()
         }
     }
 
@@ -106,6 +134,7 @@ class MileFlowViewModel(
     fun logEarnings(
         grossAmount: Double,
         platformTag: PlatformTag,
+        timestampMillis: Long,
         notes: String?
     ) {
         if (grossAmount <= 0.0) return
@@ -113,6 +142,7 @@ class MileFlowViewModel(
             repository.addEarnings(
                 grossAmount = grossAmount,
                 platformTag = platformTag,
+                tripCompletionTimestamp = timestampMillis,
                 notes = notes
             )
         }
@@ -133,6 +163,7 @@ class MileFlowViewModel(
     fun logMileage(
         miles: Double,
         platformTag: PlatformTag,
+        timestampMillis: Long,
         notes: String? = null
     ) {
         if (miles <= 0.0) return
@@ -140,6 +171,7 @@ class MileFlowViewModel(
             repository.addMileageLog(
                 miles = miles,
                 platformTag = platformTag,
+                timestampMillis = timestampMillis,
                 notes = notes?.trim()?.takeIf { it.isNotEmpty() }
             )
         }

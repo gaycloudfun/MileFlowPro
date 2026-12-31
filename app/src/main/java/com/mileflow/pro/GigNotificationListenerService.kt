@@ -28,9 +28,7 @@ object GigDetectionState {
             )
         }
         // Keep the shift tracker's selected platform ready when idle.
-        if (!ShiftTrackingState.state.value.isTracking) {
-            ShiftTrackingState.setPlatformTag(platform)
-        }
+        ShiftTrackingState.suggestPlatformTag(platform)
     }
 
     fun isNotificationAccessEnabled(context: Context): Boolean {

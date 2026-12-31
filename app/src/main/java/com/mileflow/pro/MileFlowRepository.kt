@@ -12,7 +12,8 @@ class MileFlowRepository(
     private val expenseDao: ExpenseDao,
     private val earningsDao: EarningsDao,
     private val mileageLogDao: MileageLogDao,
-    private val appSettingsDao: AppSettingsDao
+    private val appSettingsDao: AppSettingsDao,
+    private val receiptStore: ReceiptStore
 ) {
     val allExpenses: Flow<List<ExpenseEntity>> = expenseDao.getAllExpenses()
 
@@ -81,6 +82,7 @@ class MileFlowRepository(
         mileageLogDao.deleteLog(log)
     }
 
+    /** Returns false when the expense was saved but its receipt photo could not be copied. */
     suspend fun addExpense(
         amount: Double,
         category: String,
@@ -89,21 +91,25 @@ class MileFlowRepository(
         platformTag: PlatformTag,
         timestampMillis: Long = System.currentTimeMillis(),
         receiptUri: String? = null
-    ): Long {
+    ): Boolean {
+        // The expense matters more than its photo, so save it even if the copy fails.
+        val receipt = receiptUri?.let { runCatching { receiptStore.save(it) } }
         val expense = ExpenseEntity(
             timestamp = timestampMillis,
             amount = amount,
             category = category.trim().ifEmpty { "General" },
             irsBucket = irsBucket,
             vendor = vendor.trim().ifEmpty { "Unspecified" },
-            receiptUri = receiptUri,
+            receiptUri = receipt?.getOrNull(),
             platformTag = platformTag
         )
-        return expenseDao.insertExpense(expense)
+        expenseDao.insertExpense(expense)
+        return receipt?.isFailure != true
     }
 
     suspend fun deleteExpense(expense: ExpenseEntity) {
         expenseDao.deleteExpense(expense)
+        expense.receiptUri?.let { receiptStore.delete(it) }
     }
 
     suspend fun addEarnings(

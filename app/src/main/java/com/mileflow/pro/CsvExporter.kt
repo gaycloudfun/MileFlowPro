@@ -26,13 +26,13 @@ object CsvExporter {
         val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
 
         val expensesFile = File(exportDir, "mileflow_expenses_2026.csv").apply {
-            writeText(buildExpensesCsv(expenses))
+            writeText(buildExpensesCsv(expenses.filter { TaxEngine.isIn2026(it.timestamp) }))
         }
         val mileageFile = File(exportDir, "mileflow_mileage_2026.csv").apply {
-            writeText(buildMileageCsv(mileageLogs))
+            writeText(buildMileageCsv(mileageLogs.filter { TaxEngine.isIn2026(it.timestamp) }))
         }
         val earningsFile = File(exportDir, "mileflow_earnings_2026.csv").apply {
-            writeText(buildEarningsCsv(earnings))
+            writeText(buildEarningsCsv(earnings.filter { TaxEngine.isIn2026(it.tripCompletionTimestamp) }))
         }
 
         val authority = "${context.packageName}.fileprovider"

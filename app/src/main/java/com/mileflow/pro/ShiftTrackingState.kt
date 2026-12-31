@@ -17,6 +17,8 @@ data class ShiftSessionState(
     val isTracking: Boolean = false,
     val mode: ShiftMode = ShiftMode.BUSINESS,
     val platformTag: PlatformTag = PlatformTag.SHARED,
+    /** Set by a manual pick; detection leaves the platform alone until a shift starts. */
+    val platformPickedManually: Boolean = false,
     val accumulatedMiles: Double = 0.0,
     val startedAtMillis: Long? = null,
     val lastAccuracyMeters: Float? = null,
@@ -35,7 +37,14 @@ object ShiftTrackingState {
     }
 
     fun setPlatformTag(platformTag: PlatformTag) {
-        _state.update { it.copy(platformTag = platformTag) }
+        _state.update { it.copy(platformTag = platformTag, platformPickedManually = true) }
+    }
+
+    /** Preselects a detected platform while idle, unless the user already picked one. */
+    fun suggestPlatformTag(platformTag: PlatformTag) {
+        _state.update {
+            if (it.isTracking || it.platformPickedManually) it else it.copy(platformTag = platformTag)
+        }
     }
 
     fun startSession(mode: ShiftMode, platformTag: PlatformTag, startedAtMillis: Long) {

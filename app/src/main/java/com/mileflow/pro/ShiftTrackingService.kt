@@ -70,7 +70,7 @@ class ShiftTrackingService : Service(), LocationListener {
 
     private fun startShift(mode: ShiftMode, platformTag: PlatformTag) {
         if (!hasLocationPermission()) {
-            ShiftTrackingState.setStatusMessage("Location permission is required to start GPS tracking.")
+            ShiftTrackingState.setStatusMessage("Precise location is required to track miles.")
             stopSelf()
             return
         }
@@ -224,15 +224,11 @@ class ShiftTrackingService : Service(), LocationListener {
     }
 
     private fun hasLocationPermission(): Boolean {
-        val fine = ContextCompat.checkSelfPermission(
+        // Approximate fixes are never within MAX_ACCEPTABLE_ACCURACY_METERS, so they would record 0 miles.
+        return ContextCompat.checkSelfPermission(
             this,
             Manifest.permission.ACCESS_FINE_LOCATION
         ) == PackageManager.PERMISSION_GRANTED
-        val coarse = ContextCompat.checkSelfPermission(
-            this,
-            Manifest.permission.ACCESS_COARSE_LOCATION
-        ) == PackageManager.PERMISSION_GRANTED
-        return fine || coarse
     }
 
     private fun createNotificationChannel() {

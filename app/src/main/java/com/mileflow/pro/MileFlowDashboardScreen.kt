@@ -1,6 +1,7 @@
 package com.mileflow.pro
 
 import android.Manifest
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -78,6 +79,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.NumberFormat
 import java.time.Instant
+import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
@@ -98,6 +100,7 @@ fun MileFlowDashboardScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val coroutineScope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
+    val receiptStore = remember { ReceiptStore(context.applicationContext) }
     val prefs = remember { context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
 
     val state by viewModel.uiState.collectAsState()
@@ -107,6 +110,7 @@ fun MileFlowDashboardScreen(
     var showAddExpenseDialog by remember { mutableStateOf(false) }
     var showAddEarningsDialog by remember { mutableStateOf(false) }
     var showEditMileageDialog by remember { mutableStateOf(false) }
+    var showEditBenefitDialog by remember { mutableStateOf(false) }
     var showAutoDetectGuideDialog by remember { mutableStateOf(false) }
     var isParsingScreenshot by remember { mutableStateOf(false) }
     var parsedScreenshot by remember { mutableStateOf<ParsedScreenshotResult?>(null) }
@@ -166,16 +170,14 @@ fun MileFlowDashboardScreen(
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { results ->
-        val locationGranted = results[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
-            results[Manifest.permission.ACCESS_COARSE_LOCATION] == true
-        if (locationGranted) {
+        if (results[Manifest.permission.ACCESS_FINE_LOCATION] == true) {
             ShiftTrackingService.start(
                 context = context,
                 mode = shiftState.mode,
                 platformTag = shiftState.platformTag
             )
         } else {
-            ShiftTrackingState.setStatusMessage("Location permission denied. Enable it to track GPS shifts.")
+            ShiftTrackingState.setStatusMessage("Tracking miles needs Precise location. Turn it on in App info → Permissions → Location.")
         }
     }
 
@@ -236,12 +238,7 @@ fun MileFlowDashboardScreen(
                             context,
                             Manifest.permission.ACCESS_FINE_LOCATION
                         ) == PackageManager.PERMISSION_GRANTED
-                        val hasCoarse = ContextCompat.checkSelfPermission(
-                            context,
-                            Manifest.permission.ACCESS_COARSE_LOCATION
-                        ) == PackageManager.PERMISSION_GRANTED
-
-                        if (hasFine || hasCoarse) {
+                        if (hasFine) {
                             ShiftTrackingService.start(
                                 context = context,
                                 mode = shiftState.mode,
@@ -323,7 +320,8 @@ fun MileFlowDashboardScreen(
                     comparison = state.taxComparison,
                     totalGrossEarnings = state.totalGrossEarnings,
                     benefitWeek = state.currentBenefitWeek,
-                    eddEstimate = state.currentWeekEddEstimate
+                    eddEstimate = state.currentWeekEddEstimate,
+                    onEditBenefit = { showEditBenefitDialog = true }
                 )
             }
 
@@ -366,8 +364,22 @@ fun MileFlowDashboardScreen(
                         }
                     } else {
                         items(state.recentExpenses, key = { "exp_${it.id}" }) { expense ->
+                            val receiptFile = remember(expense.receiptUri) {
+                                expense.receiptUri?.let { receiptStore.find(it) }
+                            }
                             ExpenseRowCard(
                                 expense = expense,
+                                onViewReceipt = receiptFile?.let { file ->
+                                    {
+                                        try {
+                                            context.startActivity(receiptStore.viewIntent(file))
+                                        } catch (_: ActivityNotFoundException) {
+                                            coroutineScope.launch {
+                                                snackbarHostState.showSnackbar("No app on this phone can open photos.")
+                                            }
+                                        }
+                                    }
+                                },
                                 onDelete = { viewModel.deleteExpense(expense) }
                             )
                         }
@@ -441,16 +453,19 @@ fun MileFlowDashboardScreen(
         ScreenshotImportDialog(
             parsed = parsed,
             onDismiss = { parsedScreenshot = null },
-            onConfirm = { grossAmount, miles, platform, notes ->
+            onConfirm = { grossAmount, miles, platform, notes, date ->
+                val timestamp = entryTimestamp(date)
                 viewModel.logEarnings(
                     grossAmount = grossAmount,
                     platformTag = platform,
+                    timestampMillis = timestamp,
                     notes = notes
                 )
                 if (miles != null && miles > 0.0) {
                     viewModel.logMileage(
                         miles = miles,
                         platformTag = platform,
+                        timestampMillis = timestamp,
                         notes = notes ?: "Imported from screenshot"
                     )
                 }
@@ -481,8 +496,15 @@ fun MileFlowDashboardScreen(
     if (showAddExpenseDialog) {
         AddExpenseDialog(
             onDismiss = { showAddExpenseDialog = false },
-            onSave = { amount, category, bucket, vendor, platform, receiptUri ->
-                viewModel.logExpense(amount, category, bucket, vendor, platform, receiptUri)
+            onSave = { amount, category, bucket, vendor, platform, date, receiptUri ->
+                viewModel.logExpense(
+                    amount, category, bucket, vendor, platform, entryTimestamp(date), receiptUri,
+                    onReceiptFailed = {
+                        coroutineScope.launch {
+                            snackbarHostState.showSnackbar("Expense saved, but the receipt photo could not be copied.")
+                        }
+                    }
+                )
                 showAddExpenseDialog = false
             }
         )
@@ -491,17 +513,30 @@ fun MileFlowDashboardScreen(
     if (showAddEarningsDialog) {
         AddEarningsDialog(
             onDismiss = { showAddEarningsDialog = false },
-            onSave = { amount, platform, notes ->
-                viewModel.logEarnings(amount, platform, notes)
+            onSave = { amount, platform, notes, date ->
+                viewModel.logEarnings(amount, platform, entryTimestamp(date), notes)
                 showAddEarningsDialog = false
+            }
+        )
+    }
+
+    if (showEditBenefitDialog) {
+        EditBenefitDialog(
+            current = state.currentWeekEddEstimate.weeklyBenefitAmount,
+            onDismiss = { showEditBenefitDialog = false },
+            onSave = { amount ->
+                viewModel.updateWeeklyBenefitAmount(amount)
+                showEditBenefitDialog = false
             }
         )
     }
 
     if (showEditMileageDialog) {
         EditMileageDialog(
-            currentH1 = state.h1Miles,
-            currentH2 = state.h2Miles,
+            manualH1 = state.manualH1Miles,
+            manualH2 = state.manualH2Miles,
+            loggedH1 = state.h1Miles - state.manualH1Miles,
+            loggedH2 = state.h2Miles - state.manualH2Miles,
             onDismiss = { showEditMileageDialog = false },
             onSave = { h1, h2 ->
                 viewModel.updateMileage(h1, h2)
@@ -595,7 +630,7 @@ private fun AutoDetectGuideDialog(
 private fun ScreenshotImportDialog(
     parsed: ParsedScreenshotResult,
     onDismiss: () -> Unit,
-    onConfirm: (grossAmount: Double, miles: Double?, platform: PlatformTag, notes: String?) -> Unit
+    onConfirm: (grossAmount: Double, miles: Double?, platform: PlatformTag, notes: String?, date: LocalDate) -> Unit
 ) {
     var grossText by remember(parsed) {
         mutableStateOf(parsed.grossAmount?.let { String.format(Locale.US, "%.2f", it) }.orEmpty())
@@ -608,10 +643,12 @@ private fun ScreenshotImportDialog(
     var selectedPlatform by remember(parsed) { mutableStateOf(parsed.platformTag) }
     var notes by remember(parsed) { mutableStateOf(parsed.notes.orEmpty()) }
     var showRawText by remember { mutableStateOf(false) }
+    var date by remember(parsed) { mutableStateOf(entryToday()) }
 
-    val parsedGross = grossText.toDoubleOrNull()
-    val parsedMiles = milesText.toDoubleOrNull()
-    val canSave = parsedGross != null && parsedGross > 0.0
+    val parsedGross = parseNumber(grossText)
+    val parsedMiles = parseNumber(milesText)
+    val canSave = parsedGross != null && parsedGross > 0.0 &&
+        (!includeMiles || (parsedMiles != null && parsedMiles > 0.0))
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -634,6 +671,7 @@ private fun ScreenshotImportDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+                EntryDateButton(date = date, onDateChange = { date = it })
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(
                         checked = includeMiles,
@@ -699,7 +737,8 @@ private fun ScreenshotImportDialog(
                             parsedGross,
                             milesToSave,
                             selectedPlatform,
-                            notes.trim().takeIf { it.isNotEmpty() }
+                            notes.trim().takeIf { it.isNotEmpty() },
+                            date
                         )
                     }
                 },
@@ -934,7 +973,8 @@ private fun CaliforniaStatusCard(
     comparison: TaxEngine.TaxComparisonResult,
     totalGrossEarnings: Double,
     benefitWeek: BenefitWeekHelper.BenefitWeek,
-    eddEstimate: EddCalculator.EddEstimateResult
+    eddEstimate: EddCalculator.EddEstimateResult,
+    onEditBenefit: () -> Unit
 ) {
     val bestDeduction = maxOf(comparison.standardMethodTotal, comparison.actualMethodTotal)
     val estimatedNetProfit = (totalGrossEarnings - bestDeduction).coerceAtLeast(0.0)
@@ -978,10 +1018,13 @@ private fun CaliforniaStatusCard(
             MetricRow("Week Gross Earnings", currencyFormat.format(eddEstimate.grossWeeklyEarnings))
             MetricRow("Disregarded (EDD rule)", currencyFormat.format(eddEstimate.disregardedEarnings))
             MetricRow(
-                label = "Est. Benefit (max $450 WBA)",
+                label = "Est. Benefit (${currencyFormat.format(eddEstimate.weeklyBenefitAmount)} WBA)",
                 value = if (eddEstimate.isFullyReduced) "$0.00 (fully reduced)" else currencyFormat.format(eddEstimate.estimatedBenefitPayment),
                 emphasize = true
             )
+            TextButton(onClick = onEditBenefit) {
+                Text("Edit weekly benefit amount")
+            }
         }
     }
 }
@@ -989,6 +1032,7 @@ private fun CaliforniaStatusCard(
 @Composable
 private fun ExpenseRowCard(
     expense: ExpenseEntity,
+    onViewReceipt: (() -> Unit)?,
     onDelete: () -> Unit
 ) {
     val dateLabel = Instant.ofEpochMilli(expense.timestamp)
@@ -1013,8 +1057,8 @@ private fun ExpenseRowCard(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                val metaText = if (!expense.receiptUri.isNullOrBlank()) {
-                    "$dateLabel • Receipt attached"
+                val metaText = if (!expense.receiptUri.isNullOrBlank() && onViewReceipt == null) {
+                    "$dateLabel • Receipt photo not kept"
                 } else {
                     dateLabel
                 }
@@ -1023,6 +1067,11 @@ private fun ExpenseRowCard(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                if (onViewReceipt != null) {
+                    TextButton(onClick = onViewReceipt, contentPadding = PaddingValues(0.dp)) {
+                        Text("View receipt", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
             }
             Column(horizontalAlignment = Alignment.End) {
                 Text(
@@ -1096,6 +1145,7 @@ private fun MileageLogRowCard(
     val periodLabel = when (log.period) {
         MileagePeriod.H1_2026 -> "H1 2026 ($0.725/mi)"
         MileagePeriod.H2_2026 -> "H2 2026 ($0.76/mi)"
+        MileagePeriod.OUTSIDE_2026 -> "Not in 2026 totals"
     }
     Card(modifier = Modifier.fillMaxWidth()) {
         Row(
@@ -1196,7 +1246,7 @@ private fun MetricRow(
 @Composable
 private fun AddExpenseDialog(
     onDismiss: () -> Unit,
-    onSave: (Double, String, IrsBucket, String, PlatformTag, String?) -> Unit
+    onSave: (Double, String, IrsBucket, String, PlatformTag, LocalDate, String?) -> Unit
 ) {
     var amountText by remember { mutableStateOf("") }
     var vendor by remember { mutableStateOf("") }
@@ -1204,6 +1254,7 @@ private fun AddExpenseDialog(
     var selectedBucket by remember { mutableStateOf(IrsBucket.STANDALONE_DEDUCTIBLE) }
     var selectedPlatform by remember { mutableStateOf(PlatformTag.SHARED) }
     var receiptUri by remember { mutableStateOf<String?>(null) }
+    var date by remember { mutableStateOf(entryToday()) }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -1211,14 +1262,17 @@ private fun AddExpenseDialog(
         receiptUri = uri?.toString()
     }
 
-    val parsedAmount = amountText.toDoubleOrNull()
+    val parsedAmount = parseNumber(amountText)
     val canSave = parsedAmount != null && parsedAmount > 0.0
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Log Expense") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 OutlinedTextField(
                     value = amountText,
                     onValueChange = { amountText = it },
@@ -1227,6 +1281,7 @@ private fun AddExpenseDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+                EntryDateButton(date = date, onDateChange = { date = it })
                 OutlinedTextField(
                     value = vendor,
                     onValueChange = { vendor = it },
@@ -1285,7 +1340,7 @@ private fun AddExpenseDialog(
             Button(
                 onClick = {
                     if (parsedAmount != null) {
-                        onSave(parsedAmount, category, selectedBucket, vendor, selectedPlatform, receiptUri)
+                        onSave(parsedAmount, category, selectedBucket, vendor, selectedPlatform, date, receiptUri)
                     }
                 },
                 enabled = canSave
@@ -1305,20 +1360,24 @@ private fun AddExpenseDialog(
 @Composable
 private fun AddEarningsDialog(
     onDismiss: () -> Unit,
-    onSave: (Double, PlatformTag, String?) -> Unit
+    onSave: (Double, PlatformTag, String?, LocalDate) -> Unit
 ) {
     var grossText by remember { mutableStateOf("") }
     var notes by remember { mutableStateOf("") }
     var selectedPlatform by remember { mutableStateOf(PlatformTag.UBER_RIDES) }
+    var date by remember { mutableStateOf(entryToday()) }
 
-    val parsedGross = grossText.toDoubleOrNull()
+    val parsedGross = parseNumber(grossText)
     val canSave = parsedGross != null && parsedGross > 0.0
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Log Gross Earnings") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 Text(
                     text = "Gross platform earnings are stored separately from expenses.",
                     style = MaterialTheme.typography.bodySmall,
@@ -1332,6 +1391,7 @@ private fun AddEarningsDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+                EntryDateButton(date = date, onDateChange = { date = it })
                 OutlinedTextField(
                     value = notes,
                     onValueChange = { notes = it },
@@ -1355,7 +1415,7 @@ private fun AddEarningsDialog(
             Button(
                 onClick = {
                     if (parsedGross != null) {
-                        onSave(parsedGross, selectedPlatform, notes)
+                        onSave(parsedGross, selectedPlatform, notes, date)
                     }
                 },
                 enabled = canSave
@@ -1373,23 +1433,30 @@ private fun AddEarningsDialog(
 
 @Composable
 private fun EditMileageDialog(
-    currentH1: Double,
-    currentH2: Double,
+    manualH1: Double,
+    manualH2: Double,
+    loggedH1: Double,
+    loggedH2: Double,
     onDismiss: () -> Unit,
     onSave: (Double, Double) -> Unit
 ) {
-    var h1Text by remember { mutableStateOf(if (currentH1 > 0.0) currentH1.toString() else "") }
-    var h2Text by remember { mutableStateOf(if (currentH2 > 0.0) currentH2.toString() else "") }
+    var h1Text by remember { mutableStateOf(if (manualH1 > 0.0) manualH1.toString() else "") }
+    var h2Text by remember { mutableStateOf(if (manualH2 > 0.0) manualH2.toString() else "") }
+    val h1 = if (h1Text.isBlank()) 0.0 else parseNumber(h1Text)
+    val h2 = if (h2Text.isBlank()) 0.0 else parseNumber(h2Text)
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("2026 Business Mileage") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Enter only miles that aren't in your Mileage list. Listed miles are added for you.")
                 OutlinedTextField(
                     value = h1Text,
                     onValueChange = { h1Text = it },
                     label = { Text("Jan 1 – Jun 30 miles ($0.725/mi)") },
+                    supportingText = { Text("Plus ${formatMiles(loggedH1)} mi from your list") },
+                    isError = h1 == null,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
@@ -1398,6 +1465,8 @@ private fun EditMileageDialog(
                     value = h2Text,
                     onValueChange = { h2Text = it },
                     label = { Text("Jul 1 – Dec 31 miles ($0.76/mi)") },
+                    supportingText = { Text("Plus ${formatMiles(loggedH2)} mi from your list") },
+                    isError = h2 == null,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
@@ -1406,14 +1475,47 @@ private fun EditMileageDialog(
         },
         confirmButton = {
             Button(
-                onClick = {
-                    onSave(
-                        h1Text.toDoubleOrNull() ?: 0.0,
-                        h2Text.toDoubleOrNull() ?: 0.0
-                    )
-                }
+                onClick = { if (h1 != null && h2 != null) onSave(h1, h2) },
+                enabled = h1 != null && h2 != null
             ) {
                 Text("Update")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+
+@Composable
+private fun EditBenefitDialog(
+    current: Double,
+    onDismiss: () -> Unit,
+    onSave: (Double) -> Unit
+) {
+    var text by remember { mutableStateOf(String.format(Locale.US, "%.2f", current)) }
+    val amount = parseNumber(text)?.takeIf { it > 0.0 && it <= EddCalculator.MAX_WEEKLY_BENEFIT_AMOUNT }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Weekly Benefit Amount") },
+        text = {
+            OutlinedTextField(
+                value = text,
+                onValueChange = { text = it },
+                label = { Text("Amount from your EDD award notice") },
+                supportingText = { Text("Up to $450") },
+                isError = amount == null,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+        },
+        confirmButton = {
+            Button(onClick = { amount?.let(onSave) }, enabled = amount != null) {
+                Text("Save")
             }
         },
         dismissButton = {

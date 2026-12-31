@@ -42,6 +42,12 @@ object TaxEngine {
         val advantageAmount: Double
     )
 
+    /** True when [timestampMillis] falls in tax year 2026, the only year with rates here. */
+    fun isIn2026(
+        timestampMillis: Long,
+        zoneId: ZoneId = BenefitWeekHelper.CALIFORNIA_ZONE
+    ): Boolean = Instant.ofEpochMilli(timestampMillis).atZone(zoneId).year == 2026
+
     /**
      * Returns the 2026 IRS business mileage rate for the given [date].
      */

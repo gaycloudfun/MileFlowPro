@@ -25,14 +25,10 @@ class GigAccessibilityService : AccessibilityService() {
         val pkg = event.packageName?.toString() ?: return
 
         val platform = when (pkg) {
-            UBER_DRIVER_PACKAGE -> {
-                val hint = event.className?.toString().orEmpty().lowercase()
-                when {
-                    hint.contains("eats") -> PlatformTag.UBER_EATS
-                    hint.contains("delivery") || hint.contains("package") -> PlatformTag.UBER_DELIVERY
-                    else -> PlatformTag.UBER_RIDES
-                }
-            }
+            UBER_DRIVER_PACKAGE -> uberPlatformFor(
+                className = event.className?.toString().orEmpty(),
+                current = ShiftTrackingState.state.value.platformTag
+            )
 
             LYFT_DRIVER_PACKAGE -> PlatformTag.LYFT
             DOORDASH_DASHER_PACKAGE, DOORDASH_DASHER_ALT_PACKAGE -> PlatformTag.DOORDASH
@@ -62,6 +58,17 @@ class GigAccessibilityService : AccessibilityService() {
         private const val DOORDASH_DASHER_PACKAGE = "com.dasher.android"
         private const val DOORDASH_DASHER_ALT_PACKAGE = "com.doordash.driverapp"
         private const val MIN_DETECTION_INTERVAL_MS = 10_000L
+
+        /** A window name rarely says which Uber service is active, so keep a known Uber type. */
+        internal fun uberPlatformFor(className: String, current: PlatformTag): PlatformTag {
+            val hint = className.lowercase()
+            return when {
+                hint.contains("eats") -> PlatformTag.UBER_EATS
+                hint.contains("delivery") || hint.contains("package") -> PlatformTag.UBER_DELIVERY
+                current == PlatformTag.UBER_EATS || current == PlatformTag.UBER_DELIVERY -> current
+                else -> PlatformTag.UBER_RIDES
+            }
+        }
 
         fun isEnabled(context: Context): Boolean {
             val enabledServices = Settings.Secure.getString(

@@ -23,7 +23,8 @@ class MainActivity : ComponentActivity() {
             expenseDao = db.expenseDao(),
             earningsDao = db.earningsDao(),
             mileageLogDao = db.mileageLogDao(),
-            appSettingsDao = db.appSettingsDao()
+            appSettingsDao = db.appSettingsDao(),
+            receiptStore = ReceiptStore(applicationContext)
         )
         MileFlowViewModel.factory(repository)
     }

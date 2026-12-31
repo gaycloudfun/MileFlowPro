@@ -11,7 +11,10 @@ enum class MileagePeriod {
     H1_2026,
 
     /** Jul 1 – Dec 31, 2026 ($0.76/mi) */
-    H2_2026
+    H2_2026,
+
+    /** Any other year: kept in the log but not counted in 2026 totals. */
+    OUTSIDE_2026
 }
 
 /**
@@ -42,10 +45,10 @@ data class MileageLogEntity(
             zoneId: ZoneId = BenefitWeekHelper.CALIFORNIA_ZONE
         ): MileageLogEntity {
             val localDate = Instant.ofEpochMilli(timestampMillis).atZone(zoneId).toLocalDate()
-            val period = if (!localDate.isAfter(TaxEngine.H1_END_DATE_2026)) {
-                MileagePeriod.H1_2026
-            } else {
-                MileagePeriod.H2_2026
+            val period = when {
+                !TaxEngine.isIn2026(timestampMillis, zoneId) -> MileagePeriod.OUTSIDE_2026
+                !localDate.isAfter(TaxEngine.H1_END_DATE_2026) -> MileagePeriod.H1_2026
+                else -> MileagePeriod.H2_2026
             }
             return MileageLogEntity(
                 timestamp = timestampMillis,
