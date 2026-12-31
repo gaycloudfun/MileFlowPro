@@ -319,6 +319,15 @@ fun MileFlowDashboardScreen(
             }
 
             item {
+                CaliforniaStatusCard(
+                    comparison = state.taxComparison,
+                    totalGrossEarnings = state.totalGrossEarnings,
+                    benefitWeek = state.currentBenefitWeek,
+                    eddEstimate = state.currentWeekEddEstimate
+                )
+            }
+
+            item {
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -914,6 +923,63 @@ private fun TaxComparisonCard(
             MetricRow(
                 label = "Best: $recommendedLabel",
                 value = "+${currencyFormat.format(comparison.advantageAmount)}",
+                emphasize = true
+            )
+        }
+    }
+}
+
+@Composable
+private fun CaliforniaStatusCard(
+    comparison: TaxEngine.TaxComparisonResult,
+    totalGrossEarnings: Double,
+    benefitWeek: BenefitWeekHelper.BenefitWeek,
+    eddEstimate: EddCalculator.EddEstimateResult
+) {
+    val bestDeduction = maxOf(comparison.standardMethodTotal, comparison.actualMethodTotal)
+    val estimatedNetProfit = (totalGrossEarnings - bestDeduction).coerceAtLeast(0.0)
+    val weekRangeFormatter = remember { DateTimeFormatter.ofPattern("MMM d") }
+    val weekLabel = "${benefitWeek.startDate.format(weekRangeFormatter)} – ${benefitWeek.endDate.format(weekRangeFormatter)}"
+
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Text(
+                text = "California Form 540 • Prop 22 • EDD",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            MetricRow(
+                label = "Form 540 Est. Schedule C Net",
+                value = currencyFormat.format(estimatedNetProfit)
+            )
+            Text(
+                text = "Pre-tax estimate (Gross minus best 2026 deduction).",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+            MetricRow(
+                label = "Prop 22 Status",
+                value = "Shift miles: ${formatMiles(comparison.totalMiles)} mi"
+            )
+            Text(
+                text = "Engaged time & miles differ from total shift miles — verify guarantee against platform statements.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+            Text(
+                text = "EDD Week ($weekLabel, Sun–Sat)",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            MetricRow("Week Gross Earnings", currencyFormat.format(eddEstimate.grossWeeklyEarnings))
+            MetricRow("Disregarded (EDD rule)", currencyFormat.format(eddEstimate.disregardedEarnings))
+            MetricRow(
+                label = "Est. Benefit (max $450 WBA)",
+                value = if (eddEstimate.isFullyReduced) "$0.00 (fully reduced)" else currencyFormat.format(eddEstimate.estimatedBenefitPayment),
                 emphasize = true
             )
         }

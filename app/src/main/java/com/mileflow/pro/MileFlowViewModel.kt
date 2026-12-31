@@ -16,6 +16,10 @@ data class MileFlowUiState(
     val avgDollarsPerMile: Double? = null,
     val taxComparison: TaxEngine.TaxComparisonResult =
         TaxEngine.compareMethods(0.0, 0.0, emptyList()),
+    val currentBenefitWeek: BenefitWeekHelper.BenefitWeek =
+        BenefitWeekHelper.getBenefitWeek(System.currentTimeMillis()),
+    val currentWeekEddEstimate: EddCalculator.EddEstimateResult =
+        EddCalculator.estimateWeeklyBenefit(0.0),
     val recentExpenses: List<ExpenseEntity> = emptyList(),
     val allEarnings: List<EarningsEntity> = emptyList(),
     val mileageLogs: List<MileageLogEntity> = emptyList()
@@ -38,6 +42,11 @@ class MileFlowViewModel(
         val totalMiles = totalH1 + totalH2
         val totalGross = earnings.sumOf { it.grossAmount }
         val dollarsPerMile = if (totalMiles > 0.0) totalGross / totalMiles else null
+        val benefitWeek = BenefitWeekHelper.getBenefitWeek(System.currentTimeMillis())
+        val eddEstimate = EddCalculator.estimateForBenefitWeek(
+            benefitWeekStart = benefitWeek.startDateIso,
+            earnings = earnings
+        )
 
         MileFlowUiState(
             h1Miles = totalH1,
@@ -49,6 +58,8 @@ class MileFlowViewModel(
                 h2Miles = totalH2,
                 expenses = expenses
             ),
+            currentBenefitWeek = benefitWeek,
+            currentWeekEddEstimate = eddEstimate,
             recentExpenses = expenses,
             allEarnings = earnings,
             mileageLogs = mileageLogs

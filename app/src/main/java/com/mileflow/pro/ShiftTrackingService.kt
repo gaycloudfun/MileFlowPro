@@ -145,12 +145,16 @@ class ShiftTrackingService : Service(), LocationListener {
                 if (!ShiftTrackingState.state.value.isTracking) {
                     ShiftTrackingState.setStatusMessage(message)
                 }
+                if (shiftLog === log) {
+                    shiftLog = null
+                }
                 // With startId, this is a no-op if a new shift started during the save.
                 stopSelf(startId)
             }
             return
         }
 
+        shiftLog = null
         ShiftTrackingState.finishSession(
             if (snapshot.mode == ShiftMode.PERSONAL) {
                 String.format(Locale.US, "Personal shift ended (%.2f mi excluded from IRS).", miles)

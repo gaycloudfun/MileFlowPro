@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">MileFlow Pro</string>
+    <string name="accessibility_service_description">Detects when Uber Driver, Lyft Driver, or DoorDash Dasher is in the foreground so MileFlow Pro can preselect the active platform. Does not read screen text or content.</string>
 </resources>
