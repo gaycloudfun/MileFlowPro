@@ -17,13 +17,23 @@ data class ShiftSessionState(
     val isTracking: Boolean = false,
     val mode: ShiftMode = ShiftMode.BUSINESS,
     val platformTag: PlatformTag = PlatformTag.SHARED,
+    /** User-entered label when [platformTag] is [PlatformTag.CUSTOM]. */
+    val customPlatformName: String? = null,
     /** Set by a manual pick; detection leaves the platform alone until a shift starts. */
     val platformPickedManually: Boolean = false,
     val accumulatedMiles: Double = 0.0,
     val startedAtMillis: Long? = null,
     val lastAccuracyMeters: Float? = null,
     val statusMessage: String? = null
-)
+) {
+    /** Label used in UI, notifications, and saved notes for this shift's platform. */
+    val platformLabel: String
+        get() = if (platformTag == PlatformTag.CUSTOM && !customPlatformName.isNullOrBlank()) {
+            customPlatformName.trim()
+        } else {
+            platformTag.displayName
+        }
+}
 
 /**
  * Shared in-process state holder bridging [ShiftTrackingService] and the Compose UI.
@@ -47,16 +57,28 @@ object ShiftTrackingState {
         }
     }
 
-    fun startSession(mode: ShiftMode, platformTag: PlatformTag, startedAtMillis: Long) {
+    fun startSession(
+        mode: ShiftMode,
+        platformTag: PlatformTag,
+        startedAtMillis: Long,
+        customPlatformName: String? = null
+    ) {
+        val cleanCustom = customPlatformName?.trim()?.takeIf { it.isNotEmpty() }
+        val label = if (platformTag == PlatformTag.CUSTOM && cleanCustom != null) {
+            cleanCustom
+        } else {
+            platformTag.displayName
+        }
         _state.value = ShiftSessionState(
             isTracking = true,
             mode = mode,
             platformTag = platformTag,
+            customPlatformName = cleanCustom,
             accumulatedMiles = 0.0,
             startedAtMillis = startedAtMillis,
             lastAccuracyMeters = null,
             statusMessage = if (mode == ShiftMode.BUSINESS) {
-                "Tracking business miles (${platformTag.displayName})"
+                "Tracking business miles ($label)"
             } else {
                 "Personal mode — excluded from IRS deductions"
             }
@@ -77,6 +99,7 @@ object ShiftTrackingState {
         _state.update { current ->
             current.copy(
                 isTracking = false,
+                customPlatformName = null,
                 accumulatedMiles = 0.0,
                 startedAtMillis = null,
                 lastAccuracyMeters = null,

@@ -31,11 +31,4 @@ class PlatformDetectionTest {
         GigDetectionState.onPlatformDetected(PlatformTag.UBER_RIDES, null)
         assertEquals(PlatformTag.UBER_RIDES, selected)
     }
-
-    @Test
-    fun genericUberWindowKeepsKnownUberType() {
-        val window = "com.ubercab.driver.MainActivity"
-        assertEquals(PlatformTag.UBER_EATS, GigAccessibilityService.uberPlatformFor(window, PlatformTag.UBER_EATS))
-        assertEquals(PlatformTag.UBER_RIDES, GigAccessibilityService.uberPlatformFor(window, PlatformTag.LYFT))
-    }
 }

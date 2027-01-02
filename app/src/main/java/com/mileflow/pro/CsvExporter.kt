@@ -11,7 +11,7 @@ import java.util.Locale
 
 /**
  * Generates separate CSV files for Schedule C expenses, business mileage logs,
- * and gross earnings, then shares them via Android's standard share sheet.
+ * and gross earnings for a given tax year, then shares them via Android's share sheet.
  */
 object CsvExporter {
 
@@ -21,18 +21,19 @@ object CsvExporter {
         context: Context,
         expenses: List<ExpenseEntity>,
         mileageLogs: List<MileageLogEntity>,
-        earnings: List<EarningsEntity>
+        earnings: List<EarningsEntity>,
+        year: Int = 2026
     ) {
         val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
 
-        val expensesFile = File(exportDir, "mileflow_expenses_2026.csv").apply {
-            writeText(buildExpensesCsv(expenses.filter { TaxEngine.isIn2026(it.timestamp) }))
+        val expensesFile = File(exportDir, "mileflow_expenses_${year}.csv").apply {
+            writeText(buildExpensesCsv(expenses.filter { TaxEngine.isInYear(it.timestamp, year) }))
         }
-        val mileageFile = File(exportDir, "mileflow_mileage_2026.csv").apply {
-            writeText(buildMileageCsv(mileageLogs.filter { TaxEngine.isIn2026(it.timestamp) }))
+        val mileageFile = File(exportDir, "mileflow_mileage_${year}.csv").apply {
+            writeText(buildMileageCsv(mileageLogs.filter { TaxEngine.isInYear(it.timestamp, year) }))
         }
-        val earningsFile = File(exportDir, "mileflow_earnings_2026.csv").apply {
-            writeText(buildEarningsCsv(earnings.filter { TaxEngine.isIn2026(it.tripCompletionTimestamp) }))
+        val earningsFile = File(exportDir, "mileflow_earnings_${year}.csv").apply {
+            writeText(buildEarningsCsv(earnings.filter { TaxEngine.isInYear(it.tripCompletionTimestamp, year) }))
         }
 
         val authority = "${context.packageName}.fileprovider"
@@ -45,17 +46,17 @@ object CsvExporter {
         val shareIntent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
             type = "text/csv"
             putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
-            putExtra(Intent.EXTRA_SUBJECT, "MileFlow Pro 2026 Tax Export (CSVs)")
+            putExtra(Intent.EXTRA_SUBJECT, "MileFlow Pro $year Tax Export (CSVs)")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
 
-        val chooser = Intent.createChooser(shareIntent, "Export MileFlow Pro CSVs").apply {
+        val chooser = Intent.createChooser(shareIntent, "Export MileFlow Pro $year CSVs").apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(chooser)
     }
 
-    private fun buildExpensesCsv(expenses: List<ExpenseEntity>): String {
+    internal fun buildExpensesCsv(expenses: List<ExpenseEntity>): String {
         return buildString {
             appendLine("id,timestamp,amount,category,irs_bucket,vendor,platform_tag,receipt_uri")
             expenses.forEach { e ->
@@ -72,12 +73,13 @@ object CsvExporter {
         }
     }
 
-    private fun buildMileageCsv(logs: List<MileageLogEntity>): String {
+    internal fun buildMileageCsv(logs: List<MileageLogEntity>): String {
         return buildString {
-            appendLine("id,timestamp,miles,rate_period,platform_tag,notes")
+            appendLine("id,timestamp,ended_at,miles,rate_period,platform_tag,notes")
             logs.forEach { m ->
                 append(m.id).append(',')
                 append(csvCell(formatTimestamp(m.timestamp))).append(',')
+                append(csvCell(m.endedAtMillis?.let { formatTimestamp(it) }.orEmpty())).append(',')
                 append(String.format(Locale.US, "%.2f", m.miles)).append(',')
                 append(csvCell(m.period.name)).append(',')
                 append(csvCell(m.platformTag.displayName)).append(',')
@@ -87,7 +89,7 @@ object CsvExporter {
         }
     }
 
-    private fun buildEarningsCsv(earnings: List<EarningsEntity>): String {
+    internal fun buildEarningsCsv(earnings: List<EarningsEntity>): String {
         return buildString {
             appendLine("id,trip_completion_timestamp,gross_amount,platform_tag,notes")
             earnings.forEach { g ->

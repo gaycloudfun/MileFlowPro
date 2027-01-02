@@ -7,6 +7,7 @@ import kotlinx.coroutines.sync.withLock
 class ShiftLog(
     private val platformTag: PlatformTag,
     private val startedAtMillis: Long,
+    private val customPlatformName: String? = null,
     private val insert: suspend (MileageLogEntity) -> Long
 ) {
     private val mutex = Mutex()
@@ -27,12 +28,17 @@ class ShiftLog(
         // Still allow the final stop save through when endedAtMillis is newly provided.
         val isFinalWrite = endedAtMillis != null
         if (miles < savedMiles || (miles == savedMiles && !isFinalWrite)) return@withLock
+        val label = if (platformTag == PlatformTag.CUSTOM && !customPlatformName.isNullOrBlank()) {
+            customPlatformName.trim()
+        } else {
+            platformTag.displayName
+        }
         val id = insert(
             MileageLogEntity.fromTrip(
                 miles = miles,
                 platformTag = platformTag,
                 timestampMillis = startedAtMillis,
-                notes = "GPS shift (${platformTag.displayName})",
+                notes = "GPS shift ($label)",
                 endedAtMillis = endedAtMillis
             ).copy(id = logId)
         )
@@ -42,6 +48,6 @@ class ShiftLog(
 
     companion object {
         const val MIN_LOGGABLE_MILES = 0.01
-        private const val CHECKPOINT_MILES = 0.5
+        private const val CHECKPOINT_MILES = 0.1
     }
 }

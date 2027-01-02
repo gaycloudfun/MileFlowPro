@@ -34,7 +34,7 @@ class MileFlowUiStateTest {
         assertEquals(MileagePeriod.OUTSIDE_2026, trip(at(2025, 12, 31, 23, 30), 1.0).period)
         assertEquals(MileagePeriod.H1_2026, trip(at(2026, 1, 1, 0, 15), 1.0).period)
         assertEquals(MileagePeriod.H2_2026, trip(dec31, 1.0).period)
-        assertEquals(MileagePeriod.OUTSIDE_2026, trip(jan1, 1.0).period)
+        assertEquals(MileagePeriod.Y2027, trip(jan1, 1.0).period)
     }
 
     @Test
@@ -50,7 +50,7 @@ class MileFlowUiStateTest {
     }
 
     @Test
-    fun totalsExclude2027ButEddWeekSpansNewYear() {
+    fun yearTotalsSeparate2026And2027WhileEddWeekSpansNewYear() {
         val state = buildUiState(
             expenses = listOf(toll(dec31, 5.0), toll(jan1, 7.0)),
             earnings = listOf(earning(dec31, 100.0), earning(jan1, 60.0)),
@@ -62,6 +62,12 @@ class MileFlowUiStateTest {
         assertEquals(10.0, state.taxComparison.totalMiles, 0.001)
         assertEquals(5.0, state.taxComparison.tollsAndParking, 0.001)
         assertEquals(100.0, state.totalGrossEarnings, 0.001)
+
+        assertEquals(20.0, state.miles2027, 0.001)
+        assertEquals(20.0, state.taxComparison2027.totalMiles, 0.001)
+        assertEquals(7.0, state.taxComparison2027.tollsAndParking, 0.001)
+        assertEquals(60.0, state.totalGrossEarnings2027, 0.001)
+
         assertEquals(2, state.mileageLogs.size)
         // $160 for the week, 25% disregarded, so $120 comes off the user's own $300.
         assertEquals(160.0, state.currentWeekEddEstimate.grossWeeklyEarnings, 0.001)

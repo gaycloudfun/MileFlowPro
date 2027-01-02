@@ -67,4 +67,19 @@ class TaxEngineTest {
         assertEquals(TaxEngine.DeductionMethod.ACTUAL_EXPENSES, result.recommendedMethod)
         assertEquals(679.0, result.advantageAmount, 0.001)
     }
+
+    @Test
+    fun computes2027StandardMileageAtSeventySixPointFiveCents() {
+        val expenses = listOf(
+            ExpenseEntity(timestamp = 1L, amount = 20.0, category = "Toll", irsBucket = IrsBucket.TOLLS_AND_PARKING, vendor = "FasTrak", platformTag = PlatformTag.LYFT)
+        )
+
+        val result = TaxEngine.compareMethods2027(miles = 100.0, expenses = expenses)
+
+        assertEquals(76.50, result.totalMileageRateDeduction, 0.001)
+        assertEquals(96.50, result.standardMethodTotal, 0.001)
+        assertEquals(20.0, result.actualMethodTotal, 0.001)
+        assertEquals(TaxEngine.DeductionMethod.STANDARD_MILEAGE, result.recommendedMethod)
+        assertEquals(76.50, result.advantageAmount, 0.001)
+    }
 }

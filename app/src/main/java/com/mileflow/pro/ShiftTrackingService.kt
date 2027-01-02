@@ -51,11 +51,12 @@ class ShiftTrackingService : Service(), LocationListener {
             ACTION_START -> {
                 val modeName = intent.getStringExtra(EXTRA_MODE)
                 val platformName = intent.getStringExtra(EXTRA_PLATFORM)
+                val customName = intent.getStringExtra(EXTRA_CUSTOM_PLATFORM_NAME)
                 val mode = modeName?.let { runCatching { ShiftMode.valueOf(it) }.getOrNull() }
                     ?: ShiftTrackingState.state.value.mode
                 val platform = platformName?.let { runCatching { PlatformTag.valueOf(it) }.getOrNull() }
                     ?: ShiftTrackingState.state.value.platformTag
-                startShift(mode, platform)
+                startShift(mode, platform, customName)
             }
 
             ACTION_STOP -> stopAndSaveShift(startId)
@@ -70,7 +71,11 @@ class ShiftTrackingService : Service(), LocationListener {
         super.onDestroy()
     }
 
-    private fun startShift(mode: ShiftMode, platformTag: PlatformTag) {
+    private fun startShift(
+        mode: ShiftMode,
+        platformTag: PlatformTag,
+        customPlatformName: String?
+    ) {
         if (!hasLocationPermission()) {
             ShiftTrackingState.setStatusMessage("Precise location is required to track miles.")
             stopSelf()
@@ -82,9 +87,14 @@ class ShiftTrackingService : Service(), LocationListener {
         ShiftTrackingState.startSession(
             mode = mode,
             platformTag = platformTag,
-            startedAtMillis = startedAtMillis
+            startedAtMillis = startedAtMillis,
+            customPlatformName = customPlatformName
         )
-        shiftLog = if (mode == ShiftMode.BUSINESS) newShiftLog(platformTag, startedAtMillis) else null
+        shiftLog = if (mode == ShiftMode.BUSINESS) {
+            newShiftLog(platformTag, startedAtMillis, customPlatformName)
+        } else {
+            null
+        }
 
         val notification = buildNotification(ShiftTrackingState.state.value)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -100,9 +110,17 @@ class ShiftTrackingService : Service(), LocationListener {
         requestLocationUpdates()
     }
 
-    private fun newShiftLog(platformTag: PlatformTag, startedAtMillis: Long): ShiftLog {
+    private fun newShiftLog(
+        platformTag: PlatformTag,
+        startedAtMillis: Long,
+        customPlatformName: String?
+    ): ShiftLog {
         val appContext = applicationContext
-        return ShiftLog(platformTag, startedAtMillis) { entity ->
+        return ShiftLog(
+            platformTag = platformTag,
+            startedAtMillis = startedAtMillis,
+            customPlatformName = customPlatformName
+        ) { entity ->
             AppDatabase.getInstance(appContext).mileageLogDao().insertLog(entity)
         }
     }
@@ -127,8 +145,9 @@ class ShiftTrackingService : Service(), LocationListener {
         val timestamp = snapshot.startedAtMillis ?: System.currentTimeMillis()
 
         if (snapshot.mode == ShiftMode.BUSINESS && miles >= ShiftLog.MIN_LOGGABLE_MILES) {
-            val log = shiftLog ?: newShiftLog(snapshot.platformTag, timestamp)
+            val log = shiftLog ?: newShiftLog(snapshot.platformTag, timestamp, snapshot.customPlatformName)
             val endedAtMillis = System.currentTimeMillis()
+            val savedLabel = snapshot.platformLabel
             ShiftTrackingState.finishSession(
                 String.format(Locale.US, "Saving %.2f business mi…", miles)
             )
@@ -139,7 +158,7 @@ class ShiftTrackingService : Service(), LocationListener {
                         Locale.US,
                         "Saved %.2f business mi (%s).",
                         miles,
-                        snapshot.platformTag.displayName
+                        savedLabel
                     )
                 } catch (e: Exception) {
                     Log.e(TAG, "Failed to save shift", e)
@@ -270,7 +289,7 @@ class ShiftTrackingService : Service(), LocationListener {
             Locale.US,
             "%.2f mi recorded • %s",
             state.accumulatedMiles,
-            state.platformTag.displayName
+            state.platformLabel
         )
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
@@ -293,6 +312,7 @@ class ShiftTrackingService : Service(), LocationListener {
         const val ACTION_STOP = "com.mileflow.pro.action.STOP_SHIFT"
         const val EXTRA_MODE = "extra_mode"
         const val EXTRA_PLATFORM = "extra_platform"
+        const val EXTRA_CUSTOM_PLATFORM_NAME = "extra_custom_platform_name"
 
         private const val TAG = "ShiftTrackingService"
         private const val CHANNEL_ID = "mileflow_shift_tracking"
@@ -309,11 +329,19 @@ class ShiftTrackingService : Service(), LocationListener {
         @Volatile
         private var shiftLog: ShiftLog? = null
 
-        fun start(context: Context, mode: ShiftMode, platformTag: PlatformTag) {
+        fun start(
+            context: Context,
+            mode: ShiftMode,
+            platformTag: PlatformTag,
+            customPlatformName: String? = null
+        ) {
             val intent = Intent(context, ShiftTrackingService::class.java).apply {
                 action = ACTION_START
                 putExtra(EXTRA_MODE, mode.name)
                 putExtra(EXTRA_PLATFORM, platformTag.name)
+                if (!customPlatformName.isNullOrBlank()) {
+                    putExtra(EXTRA_CUSTOM_PLATFORM_NAME, customPlatformName.trim())
+                }
             }
             ContextCompat.startForegroundService(context, intent)
         }

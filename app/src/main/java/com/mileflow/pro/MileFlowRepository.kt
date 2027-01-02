@@ -82,6 +82,10 @@ class MileFlowRepository(
         mileageLogDao.deleteLog(log)
     }
 
+    suspend fun restoreMileageLog(log: MileageLogEntity) {
+        mileageLogDao.insertLog(log)
+    }
+
     /** Returns false when the expense was saved but its receipt photo could not be copied. */
     suspend fun addExpense(
         amount: Double,
@@ -107,8 +111,18 @@ class MileFlowRepository(
         return receipt?.isFailure != true
     }
 
-    suspend fun deleteExpense(expense: ExpenseEntity) {
+    suspend fun deleteExpense(expense: ExpenseEntity, deleteReceipt: Boolean = true) {
         expenseDao.deleteExpense(expense)
+        if (deleteReceipt) {
+            expense.receiptUri?.let { receiptStore.delete(it) }
+        }
+    }
+
+    suspend fun restoreExpense(expense: ExpenseEntity) {
+        expenseDao.insertExpense(expense)
+    }
+
+    suspend fun deleteReceiptFile(expense: ExpenseEntity) {
         expense.receiptUri?.let { receiptStore.delete(it) }
     }
 
@@ -131,5 +145,9 @@ class MileFlowRepository(
 
     suspend fun deleteEarnings(earnings: EarningsEntity) {
         earningsDao.deleteEarnings(earnings)
+    }
+
+    suspend fun restoreEarnings(earnings: EarningsEntity) {
+        earningsDao.insertEarnings(earnings)
     }
 }

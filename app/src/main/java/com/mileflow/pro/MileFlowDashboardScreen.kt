@@ -24,7 +24,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -72,6 +71,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.core.content.edit
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -85,19 +85,20 @@ import java.util.Locale
 
 private val currencyFormat: NumberFormat = NumberFormat.getCurrencyInstance(Locale.US)
 private val itemDateFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM d, h:mm a")
+private val itemTimeFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("h:mm a")
 private const val PREFS_NAME = "mileflow_prefs"
-private const val KEY_AUTO_DETECT_BANNER_DISMISSED = "auto_detect_banner_dismissed"
 private const val KEY_CUSTOM_GIG_NAME = "custom_gig_service_name"
 
 private val TAX_YEARS = listOf(2026, 2027, 2028)
+private val EXPORTABLE_YEARS = listOf(2026, 2027)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MileFlowDashboardScreen(
     viewModel: MileFlowViewModel,
+    modifier: Modifier = Modifier,
     sharedImageUri: Uri? = null,
-    onConsumeSharedImage: () -> Unit = {},
-    modifier: Modifier = Modifier
+    onConsumeSharedImage: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -110,6 +111,10 @@ fun MileFlowDashboardScreen(
     val shiftState by ShiftTrackingState.state.collectAsState()
     val detectionState by GigDetectionState.status.collectAsState()
 
+    val defaultYear = remember {
+        if (LocalDate.now(BenefitWeekHelper.CALIFORNIA_ZONE).year >= 2027) 2027 else 2026
+    }
+
     var showAddExpenseDialog by remember { mutableStateOf(false) }
     var showAddEarningsDialog by remember { mutableStateOf(false) }
     var showEditMileageDialog by remember { mutableStateOf(false) }
@@ -117,8 +122,9 @@ fun MileFlowDashboardScreen(
     var showAutoDetectGuideDialog by remember { mutableStateOf(false) }
     var isParsingScreenshot by remember { mutableStateOf(false) }
     var parsedScreenshot by remember { mutableStateOf<ParsedScreenshotResult?>(null) }
-    var mainTab by remember { mutableIntStateOf(0) } // 0 = Dashboard, 1 = IRS Deductions, 2 = CA 540 / Prop 22
-    var selectedTaxYear by remember { mutableIntStateOf(2026) }
+    var mainTab by remember { mutableIntStateOf(0) } // 0 = Dashboard, 1 = IRS Deductions, 2 = CA / Prop 22
+    var selectedTaxYear by remember { mutableIntStateOf(defaultYear) }
+    var exportYear by remember { mutableIntStateOf(defaultYear) }
     var selectedTab by remember { mutableIntStateOf(0) } // 0 = Expenses, 1 = Earnings, 2 = Mileage, 3 = Export
     var customGigName by remember { mutableStateOf(prefs.getString(KEY_CUSTOM_GIG_NAME, "").orEmpty()) }
 
@@ -177,7 +183,8 @@ fun MileFlowDashboardScreen(
             ShiftTrackingService.start(
                 context = context,
                 mode = shiftState.mode,
-                platformTag = shiftState.platformTag
+                platformTag = shiftState.platformTag,
+                customPlatformName = customGigName.trim().takeIf { it.isNotEmpty() }
             )
         } else {
             ShiftTrackingState.setStatusMessage("Tracking miles needs Precise location. Turn it on in App info → Permissions → Location.")
@@ -268,220 +275,309 @@ fun MileFlowDashboardScreen(
                         }
                     }
                 }
-                if (selectedTaxYear == 2026) {
-                    item {
+                when (selectedTaxYear) {
+                    2026 -> item {
                         TaxComparisonCard(
+                            year = 2026,
                             comparison = state.taxComparison,
                             avgDollarsPerMile = state.avgDollarsPerMile,
                             totalGrossEarnings = state.totalGrossEarnings,
                             onEditMileage = { showEditMileageDialog = true }
                         )
                     }
-                } else {
-                    item {
+
+                    2027 -> item {
+                        TaxComparisonCard(
+                            year = 2027,
+                            comparison = state.taxComparison2027,
+                            avgDollarsPerMile = state.avgDollarsPerMile2027,
+                            totalGrossEarnings = state.totalGrossEarnings2027,
+                            onEditMileage = null
+                        )
+                    }
+
+                    else -> item {
                         EmptyStateCard(
-                            "No $selectedTaxYear IRS mileage rates or deductions configured yet. Switch back to 2026 to view current totals."
+                            "No $selectedTaxYear IRS mileage rates or deductions configured yet. Switch to 2026 or 2027 to view totals."
                         )
                     }
                 }
             } else if (mainTab == 2) {
+                val activeCaYear = if (selectedTaxYear in EXPORTABLE_YEARS) selectedTaxYear else defaultYear
+                val activeComparison = if (activeCaYear == 2026) state.taxComparison else state.taxComparison2027
+                val activeGross = if (activeCaYear == 2026) state.totalGrossEarnings else state.totalGrossEarnings2027
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        EXPORTABLE_YEARS.forEach { year ->
+                            FilterChip(
+                                selected = activeCaYear == year,
+                                onClick = { selectedTaxYear = year },
+                                modifier = Modifier.weight(1f),
+                                label = {
+                                    Text(
+                                        text = year.toString(),
+                                        modifier = Modifier.fillMaxWidth(),
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
+                            )
+                        }
+                    }
+                }
                 item {
                     CaliforniaStatusCard(
-                        comparison = state.taxComparison,
-                        totalGrossEarnings = state.totalGrossEarnings,
+                        year = activeCaYear,
+                        comparison = activeComparison,
+                        totalGrossEarnings = activeGross,
                         benefitWeek = state.currentBenefitWeek,
                         eddEstimate = state.currentWeekEddEstimate,
                         onEditBenefit = { showEditBenefitDialog = true }
                     )
                 }
             } else {
-            item {
-                GpsShiftCard(
-                    shiftState = shiftState,
-                    customGigName = customGigName,
-                    onCustomGigNameChange = { name ->
-                        customGigName = name
-                        prefs.edit().putString(KEY_CUSTOM_GIG_NAME, name).apply()
-                    },
-                    onModeSelected = { ShiftTrackingState.setMode(it) },
-                    onPlatformSelected = { ShiftTrackingState.setPlatformTag(it) },
-                    onStartShift = {
-                        val hasFine = ContextCompat.checkSelfPermission(
-                            context,
-                            Manifest.permission.ACCESS_FINE_LOCATION
-                        ) == PackageManager.PERMISSION_GRANTED
-                        if (hasFine) {
-                            ShiftTrackingService.start(
-                                context = context,
-                                mode = shiftState.mode,
-                                platformTag = shiftState.platformTag
-                            )
-                        } else {
-                            val permissions = buildList {
-                                add(Manifest.permission.ACCESS_FINE_LOCATION)
-                                add(Manifest.permission.ACCESS_COARSE_LOCATION)
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                    add(Manifest.permission.POST_NOTIFICATIONS)
-                                }
-                            }.toTypedArray()
-                            permissionLauncher.launch(permissions)
-                        }
-                    },
-                    onStopShift = {
-                        val wasBusinessShift = shiftState.mode == ShiftMode.BUSINESS
-                        ShiftTrackingService.stop(context)
-                        if (wasBusinessShift && !notificationAccessEnabled) {
-                            coroutineScope.launch {
-                                val result = snackbarHostState.showSnackbar(
-                                    message = "Want MileFlow Pro to spot gig shifts automatically next time?",
-                                    actionLabel = "Enable",
-                                    duration = SnackbarDuration.Long
+                item {
+                    GpsShiftCard(
+                        shiftState = shiftState,
+                        customGigName = customGigName,
+                        onCustomGigNameChange = { name ->
+                            customGigName = name
+                            prefs.edit { putString(KEY_CUSTOM_GIG_NAME, name) }
+                        },
+                        onModeSelected = { ShiftTrackingState.setMode(it) },
+                        onPlatformSelected = { ShiftTrackingState.setPlatformTag(it) },
+                        onStartShift = {
+                            if (shiftState.mode == ShiftMode.BUSINESS && shiftState.platformTag == PlatformTag.SHARED) {
+                                return@GpsShiftCard
+                            }
+                            val hasFine = ContextCompat.checkSelfPermission(
+                                context,
+                                Manifest.permission.ACCESS_FINE_LOCATION
+                            ) == PackageManager.PERMISSION_GRANTED
+                            if (hasFine) {
+                                ShiftTrackingService.start(
+                                    context = context,
+                                    mode = shiftState.mode,
+                                    platformTag = shiftState.platformTag,
+                                    customPlatformName = customGigName.trim().takeIf { it.isNotEmpty() }
                                 )
-                                if (result == SnackbarResult.ActionPerformed) {
-                                    showAutoDetectGuideDialog = true
+                            } else {
+                                val permissions = buildList {
+                                    add(Manifest.permission.ACCESS_FINE_LOCATION)
+                                    add(Manifest.permission.ACCESS_COARSE_LOCATION)
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                        add(Manifest.permission.POST_NOTIFICATIONS)
+                                    }
+                                }.toTypedArray()
+                                permissionLauncher.launch(permissions)
+                            }
+                        },
+                        onStopShift = {
+                            val wasBusinessShift = shiftState.mode == ShiftMode.BUSINESS
+                            ShiftTrackingService.stop(context)
+                            if (wasBusinessShift && !notificationAccessEnabled) {
+                                coroutineScope.launch {
+                                    val result = snackbarHostState.showSnackbar(
+                                        message = "Want MileFlow Pro to spot gig shifts automatically next time?",
+                                        actionLabel = "Enable",
+                                        duration = SnackbarDuration.Long
+                                    )
+                                    if (result == SnackbarResult.ActionPerformed) {
+                                        showAutoDetectGuideDialog = true
+                                    }
                                 }
                             }
                         }
-                    }
-                )
-            }
+                    )
+                }
 
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Button(
-                            onClick = { showAddExpenseDialog = true },
-                            modifier = Modifier.weight(1f)
+                item {
+                    AutoDetectStatusLine(
+                        enabled = notificationAccessEnabled,
+                        lastSummary = detectionState.lastSummary,
+                        onClick = { showAutoDetectGuideDialog = true }
+                    )
+                }
+
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            Text("+ Expense")
+                            Button(
+                                onClick = { showAddExpenseDialog = true },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("+ Expense")
+                            }
+                            OutlinedButton(
+                                onClick = { showAddEarningsDialog = true },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("+ Earnings")
+                            }
                         }
                         OutlinedButton(
-                            onClick = { showAddEarningsDialog = true },
-                            modifier = Modifier.weight(1f)
+                            onClick = {
+                                screenshotPickerLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            },
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text("+ Earnings")
+                            Text("Import Trip Screenshot (OCR)")
                         }
                     }
-                    OutlinedButton(
-                        onClick = {
-                            screenshotPickerLauncher.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                            )
-                        },
-                        modifier = Modifier.fillMaxWidth()
+                }
+
+                item {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        maxItemsInEachRow = 2
                     ) {
-                        Text("Import Trip Screenshot (OCR)")
+                        listOf(
+                            "Expenses (${state.recentExpenses.size})",
+                            "Earnings (${state.allEarnings.size})",
+                            "Mileage (${state.mileageLogs.size})",
+                            "Export CSV"
+                        ).forEachIndexed { index, label ->
+                            FilterChip(
+                                selected = selectedTab == index,
+                                onClick = { selectedTab = index },
+                                modifier = Modifier.weight(1f),
+                                label = {
+                                    // Large counts spill into the chip's padding instead of wrapping.
+                                    Text(
+                                        text = label,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        textAlign = TextAlign.Center,
+                                        overflow = TextOverflow.Visible,
+                                        softWrap = false
+                                    )
+                                }
+                            )
+                        }
                     }
                 }
-            }
 
-            item {
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    maxItemsInEachRow = 2
-                ) {
-                    listOf(
-                        "Expenses (${state.recentExpenses.size})",
-                        "Earnings (${state.allEarnings.size})",
-                        "Mileage (${state.mileageLogs.size})",
-                        "Export CSV"
-                    ).forEachIndexed { index, label ->
-                        FilterChip(
-                            selected = selectedTab == index,
-                            onClick = { selectedTab = index },
-                            modifier = Modifier.weight(1f),
-                            label = {
-                                // Large counts spill into the chip's padding instead of wrapping.
-                                Text(
-                                    text = label,
-                                    modifier = Modifier.fillMaxWidth(),
-                                    textAlign = TextAlign.Center,
-                                    overflow = TextOverflow.Visible,
-                                    softWrap = false
+                when (selectedTab) {
+                    0 -> {
+                        if (state.recentExpenses.isEmpty()) {
+                            item {
+                                EmptyStateCard("No expenses logged yet. Tap + Expense to add your first Schedule C item.")
+                            }
+                        } else {
+                            items(state.recentExpenses, key = { "exp_${it.id}" }) { expense ->
+                                val receiptFile = remember(expense.receiptUri) {
+                                    expense.receiptUri?.let { receiptStore.find(it) }
+                                }
+                                ExpenseRowCard(
+                                    expense = expense,
+                                    onViewReceipt = receiptFile?.let { file ->
+                                        {
+                                            try {
+                                                context.startActivity(receiptStore.viewIntent(file))
+                                            } catch (_: ActivityNotFoundException) {
+                                                coroutineScope.launch {
+                                                    snackbarHostState.showSnackbar("No app on this phone can open photos.")
+                                                }
+                                            }
+                                        }
+                                    },
+                                    onDelete = {
+                                        viewModel.deleteExpense(expense, deleteReceipt = false)
+                                        coroutineScope.launch {
+                                            val result = snackbarHostState.showSnackbar(
+                                                message = "Removed ${expense.vendor} (${currencyFormat.format(expense.amount)})",
+                                                actionLabel = "Undo",
+                                                duration = SnackbarDuration.Long
+                                            )
+                                            if (result == SnackbarResult.ActionPerformed) {
+                                                viewModel.restoreExpense(expense)
+                                            } else {
+                                                viewModel.finalizeExpenseDeletion(expense)
+                                            }
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    1 -> {
+                        if (state.allEarnings.isEmpty()) {
+                            item {
+                                EmptyStateCard("No earnings logged yet. Tap + Earnings or Import Trip Screenshot.")
+                            }
+                        } else {
+                            items(state.allEarnings, key = { "earn_${it.id}" }) { earning ->
+                                EarningsRowCard(
+                                    earnings = earning,
+                                    onDelete = {
+                                        viewModel.deleteEarnings(earning)
+                                        coroutineScope.launch {
+                                            val result = snackbarHostState.showSnackbar(
+                                                message = "Removed ${currencyFormat.format(earning.grossAmount)} earnings",
+                                                actionLabel = "Undo",
+                                                duration = SnackbarDuration.Long
+                                            )
+                                            if (result == SnackbarResult.ActionPerformed) {
+                                                viewModel.restoreEarnings(earning)
+                                            }
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    2 -> {
+                        if (state.mileageLogs.isEmpty()) {
+                            item {
+                                EmptyStateCard("No GPS mileage logs saved yet. Start a Business shift to record miles.")
+                            }
+                        } else {
+                            items(state.mileageLogs, key = { "mi_${it.id}" }) { log ->
+                                MileageLogRowCard(
+                                    log = log,
+                                    onDelete = {
+                                        viewModel.deleteMileageLog(log)
+                                        coroutineScope.launch {
+                                            val result = snackbarHostState.showSnackbar(
+                                                message = String.format(Locale.US, "Removed %.2f mi log", log.miles),
+                                                actionLabel = "Undo",
+                                                duration = SnackbarDuration.Long
+                                            )
+                                            if (result == SnackbarResult.ActionPerformed) {
+                                                viewModel.restoreMileageLog(log)
+                                            }
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    else -> item {
+                        ExportCsvCard(
+                            selectedYear = exportYear,
+                            onYearSelected = { exportYear = it },
+                            onExport = {
+                                CsvExporter.exportAndShare(
+                                    context = context,
+                                    expenses = state.recentExpenses,
+                                    mileageLogs = state.mileageLogs,
+                                    earnings = state.allEarnings,
+                                    year = exportYear
                                 )
                             }
                         )
                     }
                 }
-            }
-
-            when (selectedTab) {
-                0 -> {
-                    if (state.recentExpenses.isEmpty()) {
-                        item {
-                            EmptyStateCard("No expenses logged yet. Tap + Expense to add your first Schedule C item.")
-                        }
-                    } else {
-                        items(state.recentExpenses, key = { "exp_${it.id}" }) { expense ->
-                            val receiptFile = remember(expense.receiptUri) {
-                                expense.receiptUri?.let { receiptStore.find(it) }
-                            }
-                            ExpenseRowCard(
-                                expense = expense,
-                                onViewReceipt = receiptFile?.let { file ->
-                                    {
-                                        try {
-                                            context.startActivity(receiptStore.viewIntent(file))
-                                        } catch (_: ActivityNotFoundException) {
-                                            coroutineScope.launch {
-                                                snackbarHostState.showSnackbar("No app on this phone can open photos.")
-                                            }
-                                        }
-                                    }
-                                },
-                                onDelete = { viewModel.deleteExpense(expense) }
-                            )
-                        }
-                    }
-                }
-
-                1 -> {
-                    if (state.allEarnings.isEmpty()) {
-                        item {
-                            EmptyStateCard("No earnings logged yet. Tap + Earnings or Import Trip Screenshot.")
-                        }
-                    } else {
-                        items(state.allEarnings, key = { "earn_${it.id}" }) { earning ->
-                            EarningsRowCard(
-                                earnings = earning,
-                                onDelete = { viewModel.deleteEarnings(earning) }
-                            )
-                        }
-                    }
-                }
-
-                2 -> {
-                    if (state.mileageLogs.isEmpty()) {
-                        item {
-                            EmptyStateCard("No GPS mileage logs saved yet. Start a Business shift to record miles.")
-                        }
-                    } else {
-                        items(state.mileageLogs, key = { "mi_${it.id}" }) { log ->
-                            MileageLogRowCard(
-                                log = log,
-                                onDelete = { viewModel.deleteMileageLog(log) }
-                            )
-                        }
-                    }
-                }
-
-                else -> item {
-                    ExportCsvCard(
-                        onExport = {
-                            CsvExporter.exportAndShare(
-                                context = context,
-                                expenses = state.recentExpenses,
-                                mileageLogs = state.mileageLogs,
-                                earnings = state.allEarnings
-                            )
-                        }
-                    )
-                }
-            }
             }
         }
     }
@@ -601,42 +697,38 @@ fun MileFlowDashboardScreen(
 }
 
 @Composable
-private fun AutoDetectSetupBanner(
-    onEnable: () -> Unit,
-    onDismiss: () -> Unit
+private fun AutoDetectStatusLine(
+    enabled: Boolean,
+    lastSummary: String?,
+    onClick: () -> Unit
 ) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.secondaryContainer
-        )
+    val label = if (enabled) {
+        if (!lastSummary.isNullOrBlank()) "Auto-detect: On • $lastSummary" else "Auto-detect: On"
+    } else {
+        "Auto-detect: Off — Tap to enable"
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 4.dp, vertical = 2.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            Text(
-                text = "Auto-detect gig shifts is off",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = "Turn on Notification Access so MileFlow Pro spots Uber, Lyft, and DoorDash automatically — no need to remember before every drive.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSecondaryContainer
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End
-            ) {
-                TextButton(onClick = onDismiss) {
-                    Text("Not now")
-                }
-                Spacer(modifier = Modifier.width(8.dp))
-                Button(onClick = onEnable) {
-                    Text("Enable")
-                }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = if (enabled) {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            } else {
+                MaterialTheme.colorScheme.error
             }
-        }
+        )
+        Text(
+            text = if (enabled) "Settings" else "Enable",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.primary
+        )
     }
 }
 
@@ -679,7 +771,6 @@ private fun AutoDetectGuideDialog(
     )
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ScreenshotImportDialog(
     parsed: ParsedScreenshotResult,
@@ -836,6 +927,7 @@ private fun GpsShiftCard(
         PlatformTag.UBER_DELIVERY to PlatformTag.LYFT,
         PlatformTag.DOORDASH to PlatformTag.CUSTOM
     )
+    val needsPlatformPick = shiftState.mode == ShiftMode.BUSINESS && shiftState.platformTag == PlatformTag.SHARED
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -947,6 +1039,15 @@ private fun GpsShiftCard(
                 }
             }
 
+            if (needsPlatformPick && !shiftState.isTracking) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Pick a gig service above before starting a business shift.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
             shiftState.statusMessage?.let { message ->
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
@@ -974,9 +1075,13 @@ private fun GpsShiftCard(
             } else {
                 Button(
                     onClick = onStartShift,
+                    enabled = !needsPlatformPick,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("Start ${shiftState.mode.displayName} Shift")
+                    Text(
+                        if (needsPlatformPick) "Select a Platform to Start"
+                        else "Start ${shiftState.mode.displayName} Shift"
+                    )
                 }
             }
         }
@@ -985,32 +1090,41 @@ private fun GpsShiftCard(
 
 @Composable
 private fun TaxComparisonCard(
+    year: Int,
     comparison: TaxEngine.TaxComparisonResult,
     avgDollarsPerMile: Double?,
     totalGrossEarnings: Double,
-    onEditMileage: () -> Unit
+    onEditMileage: (() -> Unit)?
 ) {
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(16.dp)) {
             Text(
-                text = "2026 IRS Deductions",
+                text = "$year IRS Deductions",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold
             )
-            Spacer(modifier = Modifier.height(28.dp))
+            Spacer(modifier = Modifier.height(16.dp))
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(onClickLabel = "Edit miles", onClick = onEditMileage)
+                modifier = if (onEditMileage != null) {
+                    Modifier
+                        .fillMaxWidth()
+                        .clickable(onClickLabel = "Edit miles", onClick = onEditMileage)
+                } else {
+                    Modifier.fillMaxWidth()
+                }
             ) {
                 Text(
-                    text = "Miles",
+                    text = if (onEditMileage != null) "Miles (tap to edit)" else "Miles",
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.primary
                 )
                 Text(
-                    text = "H1: ${formatMiles(comparison.h1Miles)} mi (@$0.725)\n" +
-                        "H2: ${formatMiles(comparison.h2Miles)} mi (@$0.76)",
+                    text = if (year == 2026) {
+                        "H1: ${formatMiles(comparison.h1Miles)} mi (@$0.725)\n" +
+                            "H2: ${formatMiles(comparison.h2Miles)} mi (@$0.76)"
+                    } else {
+                        "Total: ${formatMiles(comparison.totalMiles)} mi (@$0.765)"
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1042,6 +1156,7 @@ private fun TaxComparisonCard(
 
 @Composable
 private fun CaliforniaStatusCard(
+    year: Int,
     comparison: TaxEngine.TaxComparisonResult,
     totalGrossEarnings: Double,
     benefitWeek: BenefitWeekHelper.BenefitWeek,
@@ -1049,34 +1164,34 @@ private fun CaliforniaStatusCard(
     onEditBenefit: () -> Unit
 ) {
     val bestDeduction = maxOf(comparison.standardMethodTotal, comparison.actualMethodTotal)
-    val estimatedNetProfit = (totalGrossEarnings - bestDeduction).coerceAtLeast(0.0)
+    val estimatedNetProfitOrLoss = totalGrossEarnings - bestDeduction
     val weekRangeFormatter = remember { DateTimeFormatter.ofPattern("MMM d") }
     val weekLabel = "${benefitWeek.startDate.format(weekRangeFormatter)} – ${benefitWeek.endDate.format(weekRangeFormatter)}"
 
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(16.dp)) {
             Text(
-                text = "California Form 540 • Prop 22 • EDD",
+                text = "California Form 540 • Miles • EDD ($year)",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold
             )
             Spacer(modifier = Modifier.height(8.dp))
             MetricRow(
-                label = "Form 540 Est. Schedule C Net",
-                value = currencyFormat.format(estimatedNetProfit)
+                label = "Form 540 Est. Net Profit / (Loss)",
+                value = currencyFormat.format(estimatedNetProfitOrLoss)
             )
             Text(
-                text = "Pre-tax estimate (Gross minus best 2026 deduction).",
+                text = "Pre-tax estimate ($year gross minus best $year deduction).",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
             MetricRow(
-                label = "Prop 22 Status",
-                value = "Shift miles: ${formatMiles(comparison.totalMiles)} mi"
+                label = "Total Shift Miles",
+                value = "${formatMiles(comparison.totalMiles)} mi"
             )
             Text(
-                text = "Engaged time & miles differ from total shift miles — verify guarantee against platform statements.",
+                text = "Not Prop 22 engaged miles. Check Uber, Lyft, or DoorDash statements for your Prop 22 earnings guarantee.",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -1211,13 +1326,25 @@ private fun MileageLogRowCard(
     log: MileageLogEntity,
     onDelete: () -> Unit
 ) {
-    val dateLabel = Instant.ofEpochMilli(log.timestamp)
-        .atZone(BenefitWeekHelper.CALIFORNIA_ZONE)
-        .format(itemDateFormatter)
+    val startZoned = Instant.ofEpochMilli(log.timestamp).atZone(BenefitWeekHelper.CALIFORNIA_ZONE)
+    val startLabel = startZoned.format(itemDateFormatter)
+    val timeLabel = log.endedAtMillis?.let { endMillis ->
+        val endZoned = Instant.ofEpochMilli(endMillis).atZone(BenefitWeekHelper.CALIFORNIA_ZONE)
+        val endLabel = endZoned.format(itemTimeFormatter)
+        val durationMin = ((endMillis - log.timestamp) / 60_000L).coerceAtLeast(0L)
+        val durationStr = if (durationMin >= 60L) {
+            "${durationMin / 60L}h ${durationMin % 60L}m"
+        } else {
+            "${durationMin} min"
+        }
+        "$startLabel – $endLabel ($durationStr)"
+    } ?: startLabel
+
     val periodLabel = when (log.period) {
         MileagePeriod.H1_2026 -> "H1 2026 ($0.725/mi)"
         MileagePeriod.H2_2026 -> "H2 2026 ($0.76/mi)"
-        MileagePeriod.OUTSIDE_2026 -> "Not in 2026 totals"
+        MileagePeriod.Y2027 -> "2027 ($0.765/mi)"
+        MileagePeriod.OUTSIDE_2026 -> "Outside 2026–2027"
     }
     Card(modifier = Modifier.fillMaxWidth()) {
         Row(
@@ -1239,7 +1366,7 @@ private fun MileageLogRowCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(
-                    text = dateLabel,
+                    text = timeLabel,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1259,19 +1386,42 @@ private fun MileageLogRowCard(
 }
 
 @Composable
-private fun ExportCsvCard(onExport: () -> Unit) {
+private fun ExportCsvCard(
+    selectedYear: Int,
+    onYearSelected: (Int) -> Unit,
+    onExport: () -> Unit
+) {
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
-                text = "Export your expenses, earnings, and mileage as CSV files.",
+                text = "Export expenses, earnings, and mileage as CSV files.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                EXPORTABLE_YEARS.forEach { year ->
+                    FilterChip(
+                        selected = selectedYear == year,
+                        onClick = { onYearSelected(year) },
+                        modifier = Modifier.weight(1f),
+                        label = {
+                            Text(
+                                text = year.toString(),
+                                modifier = Modifier.fillMaxWidth(),
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    )
+                }
+            }
             Button(onClick = onExport, modifier = Modifier.fillMaxWidth()) {
-                Text("Export CSV")
+                Text("Export $selectedYear CSV")
             }
         }
     }
@@ -1314,7 +1464,6 @@ private fun MetricRow(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AddExpenseDialog(
     onDismiss: () -> Unit,
@@ -1428,7 +1577,6 @@ private fun AddExpenseDialog(
     )
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AddEarningsDialog(
     onDismiss: () -> Unit,

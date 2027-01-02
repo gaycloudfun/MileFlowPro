@@ -8,16 +8,21 @@ import java.time.Month
 import java.time.ZoneId
 
 /**
- * 2026 IRS standard mileage rate calculator comparing Standard Mileage vs. Actual Expenses.
+ * IRS standard mileage rate calculator comparing Standard Mileage vs. Actual Expenses
+ * for tax years 2026 and 2027.
  *
  * 2026 split rates:
  * - Jan 1 – Jun 30, 2026: $0.725 per business mile
  * - Jul 1 – Dec 31, 2026: $0.76 per business mile
+ *
+ * 2027 rate (IRS Notice 2027-2, IR-2026-155):
+ * - Jan 1 – Dec 31, 2027: $0.765 per business mile
  */
 object TaxEngine {
 
     const val RATE_2026_H1_PER_MILE: Double = 0.725
     const val RATE_2026_H2_PER_MILE: Double = 0.76
+    const val RATE_2027_PER_MILE: Double = 0.765
 
     val H1_END_DATE_2026: LocalDate = LocalDate.of(2026, Month.JUNE, 30)
 
@@ -42,11 +47,24 @@ object TaxEngine {
         val advantageAmount: Double
     )
 
-    /** True when [timestampMillis] falls in tax year 2026, the only year with rates here. */
+    /** True when [timestampMillis] falls in the given tax [year] in [zoneId]. */
+    fun isInYear(
+        timestampMillis: Long,
+        year: Int,
+        zoneId: ZoneId = BenefitWeekHelper.CALIFORNIA_ZONE
+    ): Boolean = Instant.ofEpochMilli(timestampMillis).atZone(zoneId).year == year
+
+    /** True when [timestampMillis] falls in tax year 2026. */
     fun isIn2026(
         timestampMillis: Long,
         zoneId: ZoneId = BenefitWeekHelper.CALIFORNIA_ZONE
-    ): Boolean = Instant.ofEpochMilli(timestampMillis).atZone(zoneId).year == 2026
+    ): Boolean = isInYear(timestampMillis, 2026, zoneId)
+
+    /** True when [timestampMillis] falls in tax year 2027. */
+    fun isIn2027(
+        timestampMillis: Long,
+        zoneId: ZoneId = BenefitWeekHelper.CALIFORNIA_ZONE
+    ): Boolean = isInYear(timestampMillis, 2027, zoneId)
 
     /**
      * Returns the 2026 IRS business mileage rate for the given [date].
@@ -71,7 +89,7 @@ object TaxEngine {
     }
 
     /**
-     * Compares Standard Mileage against Actual Expenses using categorized [expenses].
+     * Compares Standard Mileage against Actual Expenses for 2026 using categorized [expenses].
      *
      * - Standard Mileage = (H1 miles * $0.725) + (H2 miles * $0.76) + STANDALONE_DEDUCTIBLE + TOLLS_AND_PARKING
      * - Actual Expenses  = VEHICLE_OPERATING_ACTUAL + STANDALONE_DEDUCTIBLE + TOLLS_AND_PARKING
@@ -83,10 +101,46 @@ object TaxEngine {
     ): TaxComparisonResult {
         val safeH1Miles = h1Miles.coerceAtLeast(0.0)
         val safeH2Miles = h2Miles.coerceAtLeast(0.0)
-        val totalMiles = safeH1Miles + safeH2Miles
-
         val h1Deduction = roundCurrency(safeH1Miles * RATE_2026_H1_PER_MILE)
         val h2Deduction = roundCurrency(safeH2Miles * RATE_2026_H2_PER_MILE)
+        return buildComparisonResult(
+            h1Miles = safeH1Miles,
+            h2Miles = safeH2Miles,
+            h1Deduction = h1Deduction,
+            h2Deduction = h2Deduction,
+            expenses = expenses
+        )
+    }
+
+    /**
+     * Compares Standard Mileage against Actual Expenses for 2027 using categorized [expenses].
+     *
+     * - Standard Mileage = (miles * $0.765) + STANDALONE_DEDUCTIBLE + TOLLS_AND_PARKING
+     * - Actual Expenses  = VEHICLE_OPERATING_ACTUAL + STANDALONE_DEDUCTIBLE + TOLLS_AND_PARKING
+     */
+    fun compareMethods2027(
+        miles: Double,
+        expenses: List<ExpenseEntity>
+    ): TaxComparisonResult {
+        val safeMiles = miles.coerceAtLeast(0.0)
+        val deduction = roundCurrency(safeMiles * RATE_2027_PER_MILE)
+        return buildComparisonResult(
+            h1Miles = safeMiles,
+            h2Miles = 0.0,
+            h1Deduction = deduction,
+            h2Deduction = 0.0,
+            expenses = expenses
+        )
+    }
+
+    private fun buildComparisonResult(
+        h1Miles: Double,
+        h2Miles: Double,
+        h1Deduction: Double,
+        h2Deduction: Double,
+        expenses: List<ExpenseEntity>
+    ): TaxComparisonResult {
+        val totalMiles = h1Miles + h2Miles
         val totalMileageDeduction = roundCurrency(h1Deduction + h2Deduction)
 
         var standalone = 0.0
@@ -116,8 +170,8 @@ object TaxEngine {
         val advantage = roundCurrency(kotlin.math.abs(standardTotal - actualTotal))
 
         return TaxComparisonResult(
-            h1Miles = safeH1Miles,
-            h2Miles = safeH2Miles,
+            h1Miles = h1Miles,
+            h2Miles = h2Miles,
             totalMiles = totalMiles,
             h1MileageDeduction = h1Deduction,
             h2MileageDeduction = h2Deduction,

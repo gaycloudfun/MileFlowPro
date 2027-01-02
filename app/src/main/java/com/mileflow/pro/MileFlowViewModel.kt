@@ -19,6 +19,11 @@ data class MileFlowUiState(
     val avgDollarsPerMile: Double? = null,
     val taxComparison: TaxEngine.TaxComparisonResult =
         TaxEngine.compareMethods(0.0, 0.0, emptyList()),
+    val miles2027: Double = 0.0,
+    val totalGrossEarnings2027: Double = 0.0,
+    val avgDollarsPerMile2027: Double? = null,
+    val taxComparison2027: TaxEngine.TaxComparisonResult =
+        TaxEngine.compareMethods2027(0.0, emptyList()),
     val currentBenefitWeek: BenefitWeekHelper.BenefitWeek =
         BenefitWeekHelper.getBenefitWeek(System.currentTimeMillis()),
     val currentWeekEddEstimate: EddCalculator.EddEstimateResult =
@@ -44,6 +49,13 @@ internal fun buildUiState(
         .filter { TaxEngine.isIn2026(it.tripCompletionTimestamp) }
         .sumOf { it.grossAmount }
     val dollarsPerMile = if (totalMiles > 0.0) totalGross / totalMiles else null
+
+    val miles2027 = mileageLogs.filter { it.period == MileagePeriod.Y2027 }.sumOf { it.miles }
+    val totalGross2027 = earnings
+        .filter { TaxEngine.isIn2027(it.tripCompletionTimestamp) }
+        .sumOf { it.grossAmount }
+    val dollarsPerMile2027 = if (miles2027 > 0.0) totalGross2027 / miles2027 else null
+
     val benefitWeek = BenefitWeekHelper.getBenefitWeek(nowMillis)
     val eddEstimate = EddCalculator.estimateForBenefitWeek(
         benefitWeekStart = benefitWeek.startDateIso,
@@ -62,6 +74,13 @@ internal fun buildUiState(
             h1Miles = totalH1,
             h2Miles = totalH2,
             expenses = expenses.filter { TaxEngine.isIn2026(it.timestamp) }
+        ),
+        miles2027 = miles2027,
+        totalGrossEarnings2027 = totalGross2027,
+        avgDollarsPerMile2027 = dollarsPerMile2027,
+        taxComparison2027 = TaxEngine.compareMethods2027(
+            miles = miles2027,
+            expenses = expenses.filter { TaxEngine.isIn2027(it.timestamp) }
         ),
         currentBenefitWeek = benefitWeek,
         currentWeekEddEstimate = eddEstimate,
@@ -125,9 +144,21 @@ class MileFlowViewModel(
         }
     }
 
-    fun deleteExpense(expense: ExpenseEntity) {
+    fun deleteExpense(expense: ExpenseEntity, deleteReceipt: Boolean = false) {
         viewModelScope.launch {
-            repository.deleteExpense(expense)
+            repository.deleteExpense(expense, deleteReceipt = deleteReceipt)
+        }
+    }
+
+    fun restoreExpense(expense: ExpenseEntity) {
+        viewModelScope.launch {
+            repository.restoreExpense(expense)
+        }
+    }
+
+    fun finalizeExpenseDeletion(expense: ExpenseEntity) {
+        viewModelScope.launch {
+            repository.deleteReceiptFile(expense)
         }
     }
 
@@ -154,9 +185,21 @@ class MileFlowViewModel(
         }
     }
 
+    fun restoreEarnings(earnings: EarningsEntity) {
+        viewModelScope.launch {
+            repository.restoreEarnings(earnings)
+        }
+    }
+
     fun deleteMileageLog(log: MileageLogEntity) {
         viewModelScope.launch {
             repository.deleteMileageLog(log)
+        }
+    }
+
+    fun restoreMileageLog(log: MileageLogEntity) {
+        viewModelScope.launch {
+            repository.restoreMileageLog(log)
         }
     }
 
