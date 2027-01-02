@@ -34,7 +34,8 @@ data class MileageLogEntity(
     val miles: Double,
     val period: MileagePeriod,
     val platformTag: PlatformTag,
-    val notes: String? = null
+    val notes: String? = null,
+    val endedAtMillis: Long? = null
 ) {
     companion object {
         fun fromTrip(
@@ -42,7 +43,8 @@ data class MileageLogEntity(
             platformTag: PlatformTag,
             timestampMillis: Long = System.currentTimeMillis(),
             notes: String? = null,
-            zoneId: ZoneId = BenefitWeekHelper.CALIFORNIA_ZONE
+            zoneId: ZoneId = BenefitWeekHelper.CALIFORNIA_ZONE,
+            endedAtMillis: Long? = null
         ): MileageLogEntity {
             val localDate = Instant.ofEpochMilli(timestampMillis).atZone(zoneId).toLocalDate()
             val period = when {
@@ -55,7 +57,8 @@ data class MileageLogEntity(
                 miles = miles.coerceAtLeast(0.0),
                 period = period,
                 platformTag = platformTag,
-                notes = notes?.trim()?.takeIf { it.isNotEmpty() }
+                notes = notes?.trim()?.takeIf { it.isNotEmpty() },
+                endedAtMillis = endedAtMillis
             )
         }
     }

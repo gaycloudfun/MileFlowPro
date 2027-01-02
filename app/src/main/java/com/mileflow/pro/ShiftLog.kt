@@ -22,15 +22,18 @@ class ShiftLog(
         return true
     }
 
-    suspend fun save(miles: Double) = mutex.withLock {
+    suspend fun save(miles: Double, endedAtMillis: Long? = null) = mutex.withLock {
         // Saves run concurrently, so a late checkpoint must not overwrite a newer total.
-        if (miles <= savedMiles) return@withLock
+        // Still allow the final stop save through when endedAtMillis is newly provided.
+        val isFinalWrite = endedAtMillis != null
+        if (miles < savedMiles || (miles == savedMiles && !isFinalWrite)) return@withLock
         val id = insert(
             MileageLogEntity.fromTrip(
                 miles = miles,
                 platformTag = platformTag,
                 timestampMillis = startedAtMillis,
-                notes = "GPS shift (${platformTag.displayName})"
+                notes = "GPS shift (${platformTag.displayName})",
+                endedAtMillis = endedAtMillis
             ).copy(id = logId)
         )
         logId = id
@@ -39,6 +42,6 @@ class ShiftLog(
 
     companion object {
         const val MIN_LOGGABLE_MILES = 0.01
-        private const val CHECKPOINT_MILES = 0.1
+        private const val CHECKPOINT_MILES = 0.5
     }
 }

@@ -87,6 +87,9 @@ private val currencyFormat: NumberFormat = NumberFormat.getCurrencyInstance(Loca
 private val itemDateFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM d, h:mm a")
 private const val PREFS_NAME = "mileflow_prefs"
 private const val KEY_AUTO_DETECT_BANNER_DISMISSED = "auto_detect_banner_dismissed"
+private const val KEY_CUSTOM_GIG_NAME = "custom_gig_service_name"
+
+private val TAX_YEARS = listOf(2026, 2027, 2028)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -114,13 +117,13 @@ fun MileFlowDashboardScreen(
     var showAutoDetectGuideDialog by remember { mutableStateOf(false) }
     var isParsingScreenshot by remember { mutableStateOf(false) }
     var parsedScreenshot by remember { mutableStateOf<ParsedScreenshotResult?>(null) }
+    var mainTab by remember { mutableIntStateOf(0) } // 0 = Dashboard, 1 = IRS Deductions, 2 = CA 540 / Prop 22
+    var selectedTaxYear by remember { mutableIntStateOf(2026) }
     var selectedTab by remember { mutableIntStateOf(0) } // 0 = Expenses, 1 = Earnings, 2 = Mileage, 3 = Export
+    var customGigName by remember { mutableStateOf(prefs.getString(KEY_CUSTOM_GIG_NAME, "").orEmpty()) }
 
     var notificationAccessEnabled by remember {
         mutableStateOf(GigDetectionState.isNotificationAccessEnabled(context))
-    }
-    var bannerDismissed by remember {
-        mutableStateOf(prefs.getBoolean(KEY_AUTO_DETECT_BANNER_DISMISSED, false))
     }
 
     // Re-check Notification Access every time the user returns from Settings.
@@ -197,10 +200,15 @@ fun MileFlowDashboardScreen(
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = "2026 Mileage & Expense Tracker",
+                            text = "Mileage & Expense Tracker",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                    }
+                },
+                actions = {
+                    TextButton(onClick = { showAutoDetectGuideDialog = true }) {
+                        Text("Settings")
                     }
                 }
             )
@@ -213,26 +221,90 @@ fun MileFlowDashboardScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            if (!notificationAccessEnabled && !bannerDismissed) {
-                item {
-                    AutoDetectSetupBanner(
-                        onEnable = { showAutoDetectGuideDialog = true },
-                        onDismiss = {
-                            bannerDismissed = true
-                            prefs.edit().putBoolean(KEY_AUTO_DETECT_BANNER_DISMISSED, true).apply()
-                        }
-                    )
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf("Dashboard", "IRS Deductions", "CA / Prop 22").forEachIndexed { index, label ->
+                        FilterChip(
+                            selected = mainTab == index,
+                            onClick = { mainTab = index },
+                            modifier = Modifier.weight(1f),
+                            label = {
+                                Text(
+                                    text = label,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            }
+                        )
+                    }
                 }
             }
 
+            if (mainTab == 1) {
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        TAX_YEARS.forEach { year ->
+                            FilterChip(
+                                selected = selectedTaxYear == year,
+                                onClick = { selectedTaxYear = year },
+                                modifier = Modifier.weight(1f),
+                                label = {
+                                    Text(
+                                        text = year.toString(),
+                                        modifier = Modifier.fillMaxWidth(),
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
+                            )
+                        }
+                    }
+                }
+                if (selectedTaxYear == 2026) {
+                    item {
+                        TaxComparisonCard(
+                            comparison = state.taxComparison,
+                            avgDollarsPerMile = state.avgDollarsPerMile,
+                            totalGrossEarnings = state.totalGrossEarnings,
+                            onEditMileage = { showEditMileageDialog = true }
+                        )
+                    }
+                } else {
+                    item {
+                        EmptyStateCard(
+                            "No $selectedTaxYear IRS mileage rates or deductions configured yet. Switch back to 2026 to view current totals."
+                        )
+                    }
+                }
+            } else if (mainTab == 2) {
+                item {
+                    CaliforniaStatusCard(
+                        comparison = state.taxComparison,
+                        totalGrossEarnings = state.totalGrossEarnings,
+                        benefitWeek = state.currentBenefitWeek,
+                        eddEstimate = state.currentWeekEddEstimate,
+                        onEditBenefit = { showEditBenefitDialog = true }
+                    )
+                }
+            } else {
             item {
                 GpsShiftCard(
                     shiftState = shiftState,
-                    detectionEnabled = notificationAccessEnabled,
-                    lastDetectedPlatform = detectionState.lastDetectedPlatform,
+                    customGigName = customGigName,
+                    onCustomGigNameChange = { name ->
+                        customGigName = name
+                        prefs.edit().putString(KEY_CUSTOM_GIG_NAME, name).apply()
+                    },
                     onModeSelected = { ShiftTrackingState.setMode(it) },
                     onPlatformSelected = { ShiftTrackingState.setPlatformTag(it) },
-                    onOpenAutoDetectSettings = { showAutoDetectGuideDialog = true },
                     onStartShift = {
                         val hasFine = ContextCompat.checkSelfPermission(
                             context,
@@ -304,25 +376,6 @@ fun MileFlowDashboardScreen(
                         Text("Import Trip Screenshot (OCR)")
                     }
                 }
-            }
-
-            item {
-                TaxComparisonCard(
-                    comparison = state.taxComparison,
-                    avgDollarsPerMile = state.avgDollarsPerMile,
-                    totalGrossEarnings = state.totalGrossEarnings,
-                    onEditMileage = { showEditMileageDialog = true }
-                )
-            }
-
-            item {
-                CaliforniaStatusCard(
-                    comparison = state.taxComparison,
-                    totalGrossEarnings = state.totalGrossEarnings,
-                    benefitWeek = state.currentBenefitWeek,
-                    eddEstimate = state.currentWeekEddEstimate,
-                    onEditBenefit = { showEditBenefitDialog = true }
-                )
             }
 
             item {
@@ -428,6 +481,7 @@ fun MileFlowDashboardScreen(
                         }
                     )
                 }
+            }
             }
         }
     }
@@ -755,15 +809,13 @@ private fun ScreenshotImportDialog(
     )
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun GpsShiftCard(
     shiftState: ShiftSessionState,
-    detectionEnabled: Boolean,
-    lastDetectedPlatform: PlatformTag?,
+    customGigName: String,
+    onCustomGigNameChange: (String) -> Unit,
     onModeSelected: (ShiftMode) -> Unit,
     onPlatformSelected: (PlatformTag) -> Unit,
-    onOpenAutoDetectSettings: () -> Unit,
     onStartShift: () -> Unit,
     onStopShift: () -> Unit
 ) {
@@ -778,6 +830,12 @@ private fun GpsShiftCard(
             delay(1_000L)
         }
     }
+
+    val platformRows = listOf(
+        PlatformTag.UBER_RIDES to PlatformTag.UBER_EATS,
+        PlatformTag.UBER_DELIVERY to PlatformTag.LYFT,
+        PlatformTag.DOORDASH to PlatformTag.CUSTOM
+    )
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -820,63 +878,77 @@ private fun GpsShiftCard(
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 ShiftMode.entries.forEach { mode ->
                     FilterChip(
                         selected = shiftState.mode == mode,
                         onClick = { if (!shiftState.isTracking) onModeSelected(mode) },
                         enabled = !shiftState.isTracking || shiftState.mode == mode,
-                        label = { Text(mode.displayName) }
+                        modifier = Modifier.weight(1f),
+                        label = {
+                            Text(
+                                text = mode.displayName,
+                                modifier = Modifier.fillMaxWidth(),
+                                textAlign = TextAlign.Center
+                            )
+                        }
                     )
                 }
             }
 
-            if (shiftState.mode == ShiftMode.BUSINESS) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.padding(top = 4.dp)
-                ) {
-                    PlatformTag.entries.forEach { platform ->
-                        FilterChip(
-                            selected = shiftState.platformTag == platform,
-                            onClick = { if (!shiftState.isTracking) onPlatformSelected(platform) },
-                            enabled = !shiftState.isTracking || shiftState.platformTag == platform,
-                            label = { Text(platform.displayName, style = MaterialTheme.typography.labelSmall) }
-                        )
+            val servicesEnabled = shiftState.mode == ShiftMode.BUSINESS && !shiftState.isTracking
+            Column(
+                modifier = Modifier.padding(top = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                platformRows.forEach { (left, right) ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(left, right).forEach { platform ->
+                            val chipLabel = if (platform == PlatformTag.CUSTOM && customGigName.isNotBlank()) {
+                                customGigName
+                            } else {
+                                platform.displayName
+                            }
+                            FilterChip(
+                                selected = shiftState.mode == ShiftMode.BUSINESS && shiftState.platformTag == platform,
+                                onClick = { if (servicesEnabled) onPlatformSelected(platform) },
+                                enabled = servicesEnabled || (shiftState.isTracking && shiftState.mode == ShiftMode.BUSINESS && shiftState.platformTag == platform),
+                                modifier = Modifier.weight(1f),
+                                label = {
+                                    Text(
+                                        text = chipLabel,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                }
+                            )
+                        }
                     }
                 }
-            }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 6.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                val autoDetectLabel = when {
-                    !detectionEnabled -> "Gig auto-detect: Off"
-                    lastDetectedPlatform != null -> "Auto-detected: ${lastDetectedPlatform.displayName}"
-                    else -> "Gig auto-detect: Listening"
-                }
-                Text(
-                    text = autoDetectLabel,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                TextButton(
-                    onClick = onOpenAutoDetectSettings,
-                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
-                ) {
-                    Text(
-                        text = if (detectionEnabled) "Settings" else "Enable",
-                        style = MaterialTheme.typography.labelSmall
+                if (shiftState.platformTag == PlatformTag.CUSTOM && !shiftState.isTracking) {
+                    OutlinedTextField(
+                        value = customGigName,
+                        onValueChange = onCustomGigNameChange,
+                        enabled = shiftState.mode == ShiftMode.BUSINESS,
+                        label = { Text("Custom gig service name") },
+                        placeholder = { Text("e.g., Instacart, Amazon Flex") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
             }
 
             shiftState.statusMessage?.let { message ->
-                Spacer(modifier = Modifier.height(4.dp))
+                Spacer(modifier = Modifier.height(6.dp))
                 Text(
                     text = message,
                     style = MaterialTheme.typography.bodySmall,

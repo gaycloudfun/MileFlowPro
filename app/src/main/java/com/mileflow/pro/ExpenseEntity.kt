@@ -27,6 +27,7 @@ enum class PlatformTag(val displayName: String) {
     UBER_DELIVERY("Uber Delivery"),
     LYFT("Lyft"),
     DOORDASH("DoorDash"),
+    CUSTOM("Custom"),
     SHARED("Shared")
 }
 

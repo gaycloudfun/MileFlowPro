@@ -37,6 +37,8 @@ class ShiftTrackingService : Service(), LocationListener {
     // Runs only shift saves; never cancelled, so stopping the service can't drop miles.
     private val saveScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var lastValidLocation: Location? = null
+    private var lastNotificationUpdateMs: Long = 0L
+    private var lastNotificationMiles: Double = 0.0
 
     override fun onCreate() {
         super.onCreate()
@@ -126,12 +128,13 @@ class ShiftTrackingService : Service(), LocationListener {
 
         if (snapshot.mode == ShiftMode.BUSINESS && miles >= ShiftLog.MIN_LOGGABLE_MILES) {
             val log = shiftLog ?: newShiftLog(snapshot.platformTag, timestamp)
+            val endedAtMillis = System.currentTimeMillis()
             ShiftTrackingState.finishSession(
                 String.format(Locale.US, "Saving %.2f business mi…", miles)
             )
             saveScope.launch {
                 val message = try {
-                    log.save(miles)
+                    log.save(miles, endedAtMillis = endedAtMillis)
                     String.format(
                         Locale.US,
                         "Saved %.2f business mi (%s).",
@@ -216,7 +219,15 @@ class ShiftTrackingService : Service(), LocationListener {
                 ShiftTrackingState.addDistanceMiles(deltaMiles, location.accuracy)
                 lastValidLocation = location
                 checkpointShift()
-                updateNotification(ShiftTrackingState.state.value)
+                val snapshot = ShiftTrackingState.state.value
+                val now = System.currentTimeMillis()
+                if (now - lastNotificationUpdateMs >= MIN_NOTIFICATION_UPDATE_INTERVAL_MS ||
+                    snapshot.accumulatedMiles - lastNotificationMiles >= MIN_NOTIFICATION_UPDATE_MILES
+                ) {
+                    lastNotificationUpdateMs = now
+                    lastNotificationMiles = snapshot.accumulatedMiles
+                    updateNotification(snapshot)
+                }
             }
         } else {
             lastValidLocation = location
@@ -291,8 +302,11 @@ class ShiftTrackingService : Service(), LocationListener {
         private const val MIN_DELTA_METERS = 8f
         private const val MAX_ACCEPTABLE_ACCURACY_METERS = 50f
         private const val METERS_PER_MILE = 1_609.344
+        private const val MIN_NOTIFICATION_UPDATE_INTERVAL_MS = 3_000L
+        private const val MIN_NOTIFICATION_UPDATE_MILES = 0.05
 
         // Process-wide like ShiftTrackingState, so a recreated service keeps updating the same log.
+        @Volatile
         private var shiftLog: ShiftLog? = null
 
         fun start(context: Context, mode: ShiftMode, platformTag: PlatformTag) {
